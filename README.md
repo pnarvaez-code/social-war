@@ -61,11 +61,15 @@ The game is in English and Spanish: it starts in that of the browser, and the lo
 
 Each mission can be played every 4 hours, or before by paying some cash: one for each 10 minutes left. The price is `QUEST_SPEEDUP_PRICING` in `config/main.json`: minutes, and cash for them.
 
+### Buildings and characters
+
+There is no limit of turrets, walls, deposits nor population, other than what each player can pay. It is in `remove_limits()` of `get_game_config.py`. Big armies need a better device.
+
 ### Battles between players
 
 From level 8, **World > Players World** shows an island with seven opponents, the other players of the server first. Conquer them all to reach the next one. The pictures of the bottom bar also have an *Attack* button.
 
-Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fell, and is told about it. Everyone can attack three times every 6 hours, and the same player every 4 hours. Players below level 8 can not be attacked, nor those who lost three times in the last 12 hours. The rules are in `battles.py`.
+Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fell, and is told about it. Everyone can attack three times every 6 hours, and the same player every 4 hours. Who has no attacks left can pay for three more, at the price of the missions: 36 of cash at most. Players below level 8 can not be attacked, nor those who lost three times in the last 12 hours. The rules are in `battles.py`.
 
 ### From other devices
 
@@ -75,6 +79,8 @@ Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fe
 Whoever does not play on the server itself needs a name and a password. See `tools/manage_accounts.py` to give them to an existing empire.
 
 Players can also enter, and recover a forgotten password, with the Google account they have linked, once the server is [registered in Google](deploy/README.md).
+
+They can also recover it by email, with a link that lasts one hour and works once, if the server has [a Gmail account to send it](deploy/README.md) and they confirmed their address in the ☰ menu. See `recovery.py`.
 
 An administrator, created with `python tools/manage_accounts.py create-admin <name>`, can give cash and resources to the players at `/admin`.
 
@@ -90,6 +96,8 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
   - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. With *Medium* or *Low* quality, or on a device with little memory, the game uses the original buildings and characters.
   - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
+
+- `effects.py` takes the glows, the blurs and the shadows away from the buildings and the characters when they are served: each one was drawn apart, hundreds of times per frame in a battle.
 
 ## On archives and accessibility to digital heritage
 

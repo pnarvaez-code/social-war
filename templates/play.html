@@ -55,6 +55,7 @@
                 </div>
             </fieldset>
             {% if google %}{{ google_button("link", t.google_linked if google.google else t.google_link) }}{% endif %}
+            {% if mail and not mail.admin %}<a class="button" href="/email">{{ t.email_menu }}</a>{% endif %}
             <section>
                 <h2>{{ t.help }}</h2>
                 <p class="only-touch">{{ t.help_touch }}</p>

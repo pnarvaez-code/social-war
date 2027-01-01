@@ -14,6 +14,8 @@ DOMAIN="${1:-}"
 PORT="${PORT:-5055}"
 SERVICE=social-war
 UNIT="/etc/systemd/system/$SERVICE.service"
+PING="/usr/local/bin/$SERVICE-ping"
+PING_UNIT="/etc/systemd/system/$SERVICE-ping.service"
 CADDYFILE="${CADDYFILE:-/etc/caddy/Caddyfile}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
@@ -23,6 +25,16 @@ die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || die "Run it as your normal user, not as root (it uses sudo when needed)."
 [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "Not a domain: $DOMAIN"
+
+# What matters, as it is now, before changing anything. The game may be writing, which tar says with a 1
+if [ -d saves ] || [ -d data ]; then
+    say "Copy of the empires and the accounts"
+    mkdir -p "$HOME/social-war-backups"
+    chmod 700 "$HOME/social-war-backups"
+    copy="$HOME/social-war-backups/$(date +%Y%m%d-%H%M%S).tar.gz"
+    (umask 077; tar czf "$copy" $(ls -d saves data 2>/dev/null)) || [ $? -eq 1 ] || die "The copy could not be made. Nothing was changed."
+    echo "$copy"
+fi
 
 say "Python packages"
 if ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
@@ -63,6 +75,25 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet "$SERVICE"
 sudo systemctl restart "$SERVICE"
+
+# It asks the game every 30 seconds if it is there, and restarts it if not. Outside $DIR, because root runs it
+sudo install -o root -g root -m 755 deploy/ping.sh "$PING"
+sudo tee "$PING_UNIT" >/dev/null <<EOF
+[Unit]
+Description=Keeps Social Wars answering
+After=$SERVICE.service
+
+[Service]
+ExecStart=$PING $SERVICE $PORT
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet "$SERVICE-ping"
+sudo systemctl restart "$SERVICE-ping"
 
 for _ in $(seq 30); do
     if curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null; then ok=1; break; fi

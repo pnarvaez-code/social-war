@@ -56,6 +56,47 @@ lugar del ID.
 Cada jugador vincula su cuenta al crear su imperio, o después en el menú ☰ del juego. Desde entonces puede entrar con Google,
 y cambiar la contraseña con *Olvidé mi contraseña*. A quien no la vinculó se le da una nueva con `set-password`.
 
+## Recuperar la contraseña por correo
+
+Es opcional. Los mensajes salen de una cuenta de Gmail, mejor una solo para el juego. Esa cuenta necesita:
+
+1. **Verificación en dos pasos** activada: <https://myaccount.google.com/signinoptions/two-step-verification>
+2. Una **contraseña de aplicación** (16 letras): <https://myaccount.google.com/apppasswords>
+
+En el servidor, con tu Gmail y la dirección del juego. Pide la contraseña de aplicación, que no se ve al escribirla, manda un
+mensaje de prueba y solo la guarda si Google la acepta:
+
+```bash
+.venv/bin/python tools/manage_accounts.py mail TU_CORREO@gmail.com https://TU_DOMINIO
+```
+
+No hace falta reiniciar. Queda en `data/mail.json`, que solo puede leer tu usuario y nunca se publica. Los enlaces llevan
+siempre la dirección que escribes ahí. Para dejar de usarlo: `manage_accounts.py mail off`.
+
+Las cuentas de antes no tienen correo. Cada jugador añade el suyo en el menú ☰ (*Correo para recuperar la contraseña*) y lo
+confirma con un enlace; los nuevos pueden escribirlo al crear su imperio. Si alguien ya perdió su contraseña, puedes ponerle tú
+el correo, si estás seguro de que es suyo (el `USERID` sale con `list`):
+
+```bash
+.venv/bin/python tools/manage_accounts.py email <USERID> <correo>
+```
+
+El enlace dura 1 hora y sirve una vez. Al cambiar la contraseña se cierran las sesiones abiertas. La cuenta de administrador
+no se recupera así, sino con `create-admin`. Límites: 5 peticiones cada 15 minutos por conexión, 3 mensajes por hora a cada
+dirección y 300 al día en total. Para ver si salieron: `sudo journalctl -u social-war -n 100 | grep MAIL`.
+
+## Siempre activo
+
+El servicio arranca con la máquina y vuelve solo si se cierra. Además, `social-war-ping` le pregunta cada 30 segundos si
+responde: tras 3 fallos seguidos lo reinicia. Si lo paras a mano con `systemctl stop`, no lo toca. Para ver qué ha hecho:
+
+```bash
+sudo journalctl -u social-war-ping -n 20
+```
+
+Esto no evita que Oracle recupere las máquinas *Always Free* que considera inactivas. Sus condiciones están en
+<https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm>.
+
 ## Administrador
 
 Puede otorgar efectivo, oro, madera, petróleo y acero a cualquier jugador. Se crea una vez (pide la contraseña):
@@ -69,7 +110,8 @@ otorgado al entrar o recargar el juego. Si se olvida la contraseña, se repite e
 
 ## Copia de seguridad
 
-Todo lo que importa está en `saves/` (partidas) y `data/` (cuentas, clave de sesión y datos de Google):
+Todo lo que importa está en `saves/` (partidas) y `data/` (cuentas, clave de sesión y datos de Google y del
+correo). `install.sh` guarda una copia en `~/social-war-backups` antes de cada actualización. Para hacer otra a mano:
 
 ```bash
 tar czf ~/social-war-$(date +%F).tar.gz saves data

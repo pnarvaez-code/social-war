@@ -45,7 +45,13 @@ Then open `http://127.0.0.1:5055/`.
 | Move the map | Drag | Drag |
 | Zoom | Mouse wheel | Pinch |
 
-The ☰ button has full screen, sound, image quality and save and exit. The quality starts in *Ultra* and is the maximum: it lowers by itself while the device can not keep up with the game.
+The ☰ button has full screen, sound, image quality and save and exit. The quality starts in *Ultra* and is the maximum: it lowers by itself while the device can not keep up with the game. If the graphics card gives up, the page saves and starts the game again.
+
+Turrets and bunkers, like the walls, stay in the mouse to place several in a row. Click on an occupied place to stop.
+
+### Missions
+
+Each mission can be played every 4 hours, or before by paying some cash: one for each 10 minutes left. The price is `QUEST_SPEEDUP_PRICING` in `config/main.json`: minutes, and cash for them.
 
 ### Battles between players
 
@@ -68,7 +74,7 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, asks the server before attacking a player, fixes the dialogs of the missions and makes the game several times faster in battles.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
 
 ## On archives and accessibility to digital heritage
 

@@ -108,6 +108,18 @@ class ServerTest(unittest.TestCase):
         self.assertIn("999", sessions.session(userid)["maps"][0]["items"])
         self.assertEqual([f for f in os.listdir(bundle.SAVES_DIR) if f.endswith(".tmp")], [])
 
+    def test_pay_to_play_a_mission_again(self):
+        client, userid = self.signup("Hurry")
+        save = sessions.session(userid)
+        save["playerInfo"]["cash"] = 100
+        result = {"win": 1, "units": [], "quest_id": "100000001"}
+        self.send_command(client, userid, [0, "end_quest", [json.dumps(result)], [0] * 8])
+        self.assertIn("100000001", save["maps"][0]["questTimes"])
+        self.send_command(client, userid, [0, "set_quest_var", ["skip_wait", '["100000001",24]'], [0, 0, 0, 0, 0, 0, -24, 0]])
+        self.assertNotIn("100000001", save["maps"][0]["questTimes"])
+        self.assertEqual(save["playerInfo"]["cash"], 76)
+        self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"])
+
     def test_game_urls_follow_the_address_bar(self):
         client, _ = self.signup("Urls")
         page = client.get("/play.html", headers=PROXY).get_data(as_text=True)
@@ -344,6 +356,8 @@ class ServerTest(unittest.TestCase):
         picture = client.get("/static/socialwars/images/en/quests/quest-1.jpg")
         self.assertEqual(picture.data[:3], b"FWS")
         self.assertEqual(picture.mimetype, "application/x-shockwave-flash")
+        # The game cuts this one in pieces, so it can not be wrapped in a SWF
+        self.assertEqual(client.get("/static/socialwars/images/collectibles3.png").data[:4], b"\x89PNG")
         # The game needs the thumbnails as they are
         self.assertEqual(client.get("/static/socialwars/thumbs/" + os.listdir("assets/thumbs")[0]).data[:2], b"\xff\xd8")
         for path in ("../server.py", "..%2fserver.py", "%2e%2e/server.py"):

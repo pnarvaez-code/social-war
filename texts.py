@@ -88,6 +88,7 @@ TEXTS = {
         "js_no_store": "The store no longer sells anything. Play to earn your cash!",
         "js_offline": "No connection. Wait for it to return, so your moves are not lost.",
         "js_online": "Connected again.",
+        "js_stopped": "The game stopped. Saving and starting it again…",
     },
     "es": {
         "lang": "es",
@@ -176,6 +177,7 @@ TEXTS = {
         "js_no_store": "La tienda ya no vende nada. ¡Juega para ganar tu dinero!",
         "js_offline": "Sin conexión. Espera a que vuelva para no perder tus movimientos.",
         "js_online": "Conexión recuperada.",
+        "js_stopped": "El juego se detuvo. Guardando e iniciándolo de nuevo…",
     },
 }
 

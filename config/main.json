@@ -47843,6 +47843,10 @@
             5,
             1
         ],
+        "QUEST_SPEEDUP_PRICING": [
+            10,
+            1
+        ],
         "DART_COST_CASH": 20,
         "PREMIUM_ACCOUNTS": [
             {

@@ -31,6 +31,7 @@ SRC = os.path.join(ROOT, "assets", "images")
 DST = os.path.join(ROOT, "assets_hd", "images")
 MODEL = "realesr-animevideov3-x2"
 SCALE = 2
+LEFT_OUT = {"collectibles3.png"}  # the game cuts it in pieces, so it has to be a picture and not a SWF
 MIN_PSNR = 24  # a result that does not look like its original is discarded
 
 #######
@@ -168,7 +169,7 @@ if __name__ == "__main__":
     parser.add_argument("models_dir")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     args = parser.parse_args()
-    files = sorted(f for f in glob.glob(os.path.join(SRC, "**", "*"), recursive=True) if f.endswith((".jpg", ".png")))
+    files = sorted(f for f in glob.glob(os.path.join(SRC, "**", "*"), recursive=True) if f.endswith((".jpg", ".png")) and os.path.basename(f) not in LEFT_OUT)
     with ProcessPoolExecutor(args.jobs, initializer=init_worker, initargs=(args.models_dir,)) as pool:
         for i, message in enumerate(pool.map(process, files), 1):
             if message:

@@ -98,6 +98,13 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
             print(f"Ignored {key}")
             return
 
+        if key == "skip_wait":
+            # Paid (see resources_changed) to play again a mission that had to wait. See PAY_THE_WAIT in tools/patch_client.py
+            quest_id = str(json.loads(value)[0])
+            map["questTimes"].pop(quest_id, None)
+            print(f"Paid to play mission {quest_id} without waiting")
+            return
+
         # questVars = {
         #     "id": 0,
         #     "spawned": False,

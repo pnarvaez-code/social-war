@@ -389,6 +389,35 @@
     }
     $("retry").onclick = () => location.reload();
 
+    /* ---------- If the game stops ---------- */
+
+    // If the graphics card runs out of memory, or Ruffle breaks, the picture stays still for ever. Then the
+    // page saves and starts again by itself, with one level of quality less so that it does not repeat.
+    let recovering = false;
+    function recover(reason) {
+        if (recovering) return;
+        recovering = true;
+        console.error("The game stopped:", reason);
+        const levels = Object.keys(QUALITY), lower = levels[Math.min(levels.indexOf(quality) + 1, levels.length - 1)];
+        settings.set("quality", lower);
+        const last = Number(settings.get("recovered", 0)), again = Date.now() - last < 30000;
+        settings.set("recovered", Date.now());
+        $("loader-text").textContent = TEXTS.js_stopped;
+        $("loader-hint").hidden = true;
+        loader.hidden = false;
+        if (!again) return saveAndThen(() => location.reload());
+        failed(reason); // it has just been tried: let the player decide
+        $("loader-text").textContent = TEXTS.js_stopped;
+    }
+
+    function watch() {
+        // It does not bubble, hence the capture
+        player.shadowRoot.addEventListener("webglcontextlost", () => recover("the graphics were lost"), { capture: true });
+        const panic = () => player.shadowRoot.querySelector("#panic");
+        new MutationObserver(() => { if (started && panic()) recover("Ruffle failed"); })
+            .observe(player.shadowRoot, { childList: true, subtree: true });
+    }
+
     /* ---------- Fluidity ---------- */
 
     // Frames per second that the browser manages to draw, or null if the page was hidden meanwhile
@@ -450,6 +479,7 @@
         const style = document.createElement("style");
         style.textContent = "#hardware-acceleration-modal { display: none !important }";
         player.shadowRoot.append(style);
+        watch();
         // The browser tells that a finger has left the game as soon as it is lifted, which would cancel the
         // click that is still on its way. These events are only seen from inside the player
         for (const type of ["pointerenter", "pointerleave", "pointerover", "pointerout"]) {
@@ -472,6 +502,7 @@
             backgroundColor: "#1b2408",
             warnOnUnsupportedContent: false,
             logLevel: "error",
+            maxExecutionDuration: 60, // seconds. Past them the game is stopped, and a slow phone needs its time
         }).then(() => {
             setSound(settings.get("sound", "1") === "1");
             setTimeout(ready, 20000); // in case the game does not tell

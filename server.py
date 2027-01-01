@@ -46,6 +46,7 @@ from flask.sessions import SecureCookieSessionInterface
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import safe_join
 import accounts
+import battles
 import grants
 from command import command
 from engine import timestamp_now
@@ -394,11 +395,29 @@ def manifest():
 
 ## GAME STATIC
 
+def fast_animation(path):
+    """A file of units, buildings or effects, saying that it is for Flash 9. With later versions each change of
+    frame costs several milliseconds (see CONSTRUCT_CHILDREN in tools/patch_client.py)"""
+    file = safe_join(ASSETS_DIR, path)
+    if not file or not os.path.isfile(file):
+        abort(404)
+    with open(file, "rb") as f:
+        data = bytearray(f.read())
+    if data[3] > 9: # Signature (3 bytes), version, size (4), and the rest compressed
+        data[3] = 9
+    response = Response(bytes(data), mimetype="application/x-shockwave-flash")
+    response.cache_control.public = True
+    response.cache_control.max_age = 86400
+    response.add_etag()
+    return response.make_conditional(request)
+
 @app.route(__STATIC_ROOT + "/<path:path>")
 def static_assets_loader(path):
     # HD version first, if there is one
     hd_path = safe_join(ASSETS_HD_DIR, path)
     directory = ASSETS_HD_DIR if hd_path and os.path.isfile(hd_path) else ASSETS_DIR
+    if directory == ASSETS_DIR and path.startswith(("sprites/", "fx/")) and path.endswith(".swf"):
+        return fast_animation(path)
     response = send_from_directory(directory, path, max_age=86400)
     if directory == ASSETS_HD_DIR:
         response.mimetype = "application/x-shockwave-flash" # Also those named .jpg and .png
@@ -595,6 +614,36 @@ def command_response():
     
     return ({"result": "success"}, 200)
 
+# The world, with the players to fight against
+@app.route(__DYNAMIC_ROOT + "/get_continent_ranking.php")
+@player_required
+def get_continent_ranking_response():
+    return jsonify(battles.continent(request.values["USERID"], request.values.get("level_id", 0, type=int)))
+
+@app.route(__DYNAMIC_ROOT + "/get_user_world.php")
+@player_required
+def get_user_world_response():
+    return jsonify({"result": {"world_id": battles.world_id(request.values.get("user_id", ""))}})
+
+# Asked by the page when someone is about to be attacked
+@app.route("/battles/refusal")
+def battle_refusal():
+    USERID = current_player()
+    if USERID is None:
+        abort(403)
+    with saves_lock:
+        reason = battles.refusal(USERID, request.args.get("victim", ""))
+    return Response(get_texts(request)["refusal_" + reason] if reason else "", mimetype="text/plain")
+
+# Asked by the page from time to time, to tell the player that they were attacked
+@app.route("/battles/news")
+def battle_news():
+    USERID = current_player()
+    if USERID is None:
+        abort(403)
+    with saves_lock:
+        return jsonify({"now": timestamp_now(), "attacks": battles.news(USERID, request.args.get("since", 0, type=int))})
+
 # Used by Player's World and Alliance buttons
 # I added this so the error message stops appearing
 @app.route(__DYNAMIC_ROOT + "/alliance/", methods=['POST'])
@@ -605,7 +654,8 @@ def alliance():
     language = request.values['language']
     method = request.values['method']
 
-    response = {}
+    # Nobody has an alliance. The world asks for it and only opens if this works
+    response = {"success": True} if method == "alliance-info" else {}
     return(response, 200)
 
 

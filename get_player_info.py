@@ -1,5 +1,6 @@
 from sessions import session, neighbors, neighbor_session
 from engine import timestamp_now, reset_stuff
+import battles
 from grants import deliver
 
 def get_player_info(USERID):
@@ -10,6 +11,8 @@ def get_player_info(USERID):
     reset_stuff(session(USERID))
     # What an administrator gave them
     deliver(USERID)
+    # What they lost in battle
+    battles.deliver(USERID)
     # player
     player_info = {
         "result": "ok",
@@ -24,6 +27,7 @@ def get_player_info(USERID):
     return player_info
 
 def get_neighbor_info(userid, map_number):
+    userid = battles.ALIASES.get(userid, userid)
     _session = neighbor_session(userid)
     if not _session:
         print(f"USERID {userid} not found.")

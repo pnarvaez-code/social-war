@@ -24,6 +24,8 @@ bundle.DATA_DIR = os.path.join(_tmp.name, "data")
 with contextlib.redirect_stdout(io.StringIO()):
     import server
     import accounts
+    import battles
+    import grants
     import sessions
 
 DYNAMIC = "/dynamic/menvswomen/srvsexwars"
@@ -183,6 +185,146 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.grant(admin, userid, cash="5"), 302)
         accounts.set_password("Capitana", "secret3", userid)
         self.assertTrue(accounts.all_accounts()["capitana"]["admin"])
+
+    def warrior(self, name, level=20, gold=10000, soldiers=40):
+        "A player with an army"
+        server.signup_throttle.log.clear()
+        client, userid = self.signup(name)
+        map = sessions.session(userid)["maps"][0]
+        map.update(level=level, gold=gold)
+        for i in range(soldiers):
+            map["items"][str(50000 + i)] = [1058, 10, 10, 0, 0, [], {}, 1] # Soldier IV
+        return client, userid
+
+    def battle(self, client, attacker, victim, win=1, gold=100, killed=40, **more):
+        "What the game sends from the start to the end"
+        result = {"win": win, "victim": {"user_id": victim}, "townhall_gold": gold, "resources": {"g": gold, "x": 7},
+            "attacker_units": [[1058, 40, 0, 0]], "victim_units": [[1058, 40, killed, 0]], **more}
+        response = self.send_command(client, attacker, [0, "attack_player", [victim, 0], [0] * 8],
+            [0, "end_attack", [json.dumps(result), 0], [0, 7, gold if win else 0, 0, 0, 0, 0, 0]])
+        self.assertEqual(response.status_code, 200)
+
+    def soldiers(self, userid):
+        return sum(1 for item in sessions.session(userid)["maps"][0]["items"].values() if item[0] == 1058)
+
+    def load_game(self, client, userid):
+        response = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY)
+        self.assertEqual(response.status_code, 200)
+        return response.get_json()
+
+    def test_battle(self):
+        client, attacker = self.warrior("Attacker")
+        victim_client, victim = self.warrior("Defender")
+        xp = sessions.session(attacker)["maps"][0]["xp"]
+        since = battles.timestamp_now() - 1
+        self.battle(client, attacker, victim, gold=5000)
+        map = sessions.session(attacker)["maps"][0]
+        self.assertEqual((map["gold"], map["xp"]), (15000, xp + 7))
+
+        news = victim_client.get(f"/battles/news?since={since}", headers=PROXY).get_json()
+        self.assertEqual([(n["name"], n["won"], n["gold"]) for n in news["attacks"]], [("Attacker", False, 3500)]) # 35% at most
+        # Their game may be open, so the losses wait until it loads
+        self.assertEqual((sessions.session(victim)["maps"][0]["gold"], self.soldiers(victim)), (10000, 40))
+        self.load_game(victim_client, victim)
+        self.assertEqual((sessions.session(victim)["maps"][0]["gold"], self.soldiers(victim)), (6500, 38))
+        self.load_game(victim_client, victim)
+        self.assertEqual((sessions.session(victim)["maps"][0]["gold"], self.soldiers(victim)), (6500, 38))
+
+    def test_lost_battle(self):
+        client, attacker = self.warrior("Unlucky")
+        _, victim = self.warrior("Fortress")
+        self.battle(client, attacker, victim, win=0, gold=5000, killed=0)
+        self.assertEqual(grants.balance(victim)["gold"], (10000, 0))
+        self.assertNotIn("pendingLosses", sessions.session(victim))
+        self.assertEqual(sessions.session(victim)["privateState"]["attacksReceived"][-1]["description"]["win"], 1)
+
+    def test_spoils_are_counted_once(self):
+        client, attacker = self.warrior("Counter")
+        _, victim = self.warrior("Counted")
+        debug = [0, "flash_debug", [5, 0, 999, 77777, 1, 2, 3], [0] * 8] # the amounts that the game shows
+        self.send_command(client, attacker, [0, "attack_player", [victim, 0], [0] * 8], debug)
+        map = sessions.session(attacker)["maps"][0]
+        self.assertEqual((map["gold"], map["wood"]), (10000, 3))
+        self.load_game(client, attacker) # left the battle
+        self.send_command(client, attacker, debug)
+        self.assertEqual(map["gold"], 77777)
+
+    def test_who_can_be_attacked(self):
+        client, attacker = self.warrior("Bully")
+        _, beginner = self.warrior("Beginner", level=battles.MIN_LEVEL - 1)
+        _, victim = self.warrior("Equal")
+        _, peaceful = self.warrior("Peaceful", soldiers=0)
+        self.assertEqual(battles.refusal(attacker, beginner), "beginner")
+        self.assertEqual(battles.refusal(attacker, attacker), "nobody")
+        self.assertEqual(battles.refusal(attacker, "no-one"), "nobody")
+        self.assertIsNone(battles.refusal(attacker, victim))
+        self.assertIsNone(battles.refusal(attacker, "Nerri"))
+        map = sessions.session(peaceful)["maps"][0]
+        map["items"] = {k: v for k, v in map["items"].items() if not battles._is_soldier(v[0])}
+        self.assertEqual(battles.refusal(peaceful, victim), "no_army")
+
+        self.battle(client, attacker, victim)
+        self.assertEqual(battles.refusal(attacker, victim), "recently")
+        for who, refused in ((victim, True), ("Nerri", False)): # the page shows the reason
+            reason = client.get(f"/battles/refusal?victim={who}", headers=PROXY)
+            self.assertEqual((reason.status_code, bool(reason.get_data())), (200, refused))
+        # A game that does not ask changes nothing
+        self.battle(client, attacker, victim)
+        self.battle(client, attacker, beginner)
+        self.assertEqual(len(sessions.session(victim)["privateState"]["attacksReceived"]), 1)
+        self.assertEqual(sessions.session(beginner)["privateState"]["attacksReceived"], [])
+
+        for name in ("Second", "Third"):
+            other_client, other = self.warrior(name)
+            self.battle(other_client, other, victim)
+        _, fourth = self.warrior("Fourth")
+        self.assertEqual(battles.refusal(fourth, victim), "shield")
+
+    def test_battle_without_start(self):
+        client, attacker = self.warrior("Cheater")
+        _, victim = self.warrior("Cheated")
+        result = {"win": 1, "victim": {"user_id": victim}, "townhall_gold": 3000, "victim_units": [[1058, 40, 40, 0]]}
+        self.send_command(client, attacker, [0, "end_attack", [json.dumps(result), 0], [0] * 8])
+        self.assertEqual(grants.balance(victim)["gold"], (10000, 0))
+
+    def test_world(self):
+        client, userid = self.warrior("Conqueror", level=30)
+        self.warrior("Neighbour", level=30)
+        self.warrior("Too small", level=2)
+        def island(number=0):
+            response = client.get(DYNAMIC + "/get_continent_ranking.php", query_string=self.params(userid, level_id=number), headers=PROXY)
+            self.assertEqual(response.status_code, 200)
+            return response.get_json()["continent"]
+        players = island()
+        self.assertEqual([p["posicion"] for p in players], list(range(1, 9)))
+        names = [p["name"] for p in players]
+        self.assertEqual(names[0], "Conqueror")
+        self.assertIn("Neighbour", names)
+        self.assertNotIn("Too small", names)
+        save = sessions.session(userid)
+        for player in players[1:]:
+            self.assertEqual(save["privateState"]["universe"]["level"], battles.FIRST_ISLAND)
+            battles._conquer(save, player["user_id"])
+        self.assertEqual(save["privateState"]["universe"]["level"], battles.FIRST_ISLAND - 1)
+        self.assertEqual(save["maps"][0]["universAttackWin"], [])
+        self.assertEqual(len(island()), 8)
+
+    def test_fast_animations(self):
+        # Flash 9 at most, and nothing else changes
+        client = server.app.test_client()
+        for folder in ("sprites", "fx"):
+            names = sorted(n for n in os.listdir(os.path.join("assets", folder)) if n.endswith(".swf"))
+            for name in names[::40]:
+                with open(os.path.join("assets", folder, name), "rb") as f:
+                    original = f.read()
+                url = f"/static/socialwars/{folder}/{name}"
+                response = client.get(url, headers=PROXY)
+                data = response.get_data()
+                self.assertEqual(data[3], min(9, original[3]), name)
+                self.assertEqual(data[:3] + data[4:], original[:3] + original[4:], name)
+                again = client.get(url, headers={**PROXY, "If-None-Match": response.headers["ETag"]})
+                self.assertEqual(again.status_code, 304)
+            self.assertEqual(client.get(f"/static/socialwars/{folder}/nothing.swf", headers=PROXY).status_code, 404)
 
     def test_login_throttle(self):
         client = server.app.test_client()

@@ -32,13 +32,14 @@
         ultra:  { density: (dpr) => Math.min(Math.max(dpr, 2), 3), pixels: 3840 * 2160 },
         high:   { density: (dpr) => Math.min(dpr, 2),              pixels: 2560 * 1440 },
         medium: { density: (dpr) => Math.min(dpr, 1.25),           pixels: 1920 * 1080 },
-        low:    { density: () => 0.8,                              pixels: 1280 * 720 },
+        low:    { density: () => MIN_DENSITY,                              pixels: 1280 * 720 },
     };
-    const LEVELS = Object.keys(QUALITY);
+    const MIN_DENSITY = 0.8;
     const MAX_SIDE = 4096; // biggest canvas side that every phone accepts
 
     let quality = settings.get("quality", "ultra");
     if (!(quality in QUALITY)) quality = "ultra";
+    let sharpness = 1; // part of that density in use, see keepFluid()
 
     // Ruffle sizes its canvas with window.devicePixelRatio, so that is how it is told the density
     const screenRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio").get;
@@ -72,7 +73,9 @@
             Math.sqrt(pixels / (width * height)),
             MAX_SIDE / Math.max(width, height),
         );
-        drawRatio = ratio * scale;
+        // On a phone the game is shrunk, so the same density would leave its texts unreadable
+        const least = Math.min(ratio, MIN_DENSITY / Math.min(1, scale));
+        drawRatio = Math.max(ratio * sharpness, least) * scale;
         game.style.width = width / scale + "px";
         game.style.height = height / scale + "px";
         game.style.transform = `translateY(${strip}px) scale(${scale})`;
@@ -81,6 +84,7 @@
 
     function setQuality(level) {
         quality = level;
+        sharpness = 1;
         settings.set("quality", level);
         layout();
         for (const input of document.getElementsByName("quality")) input.checked = input.value === level;
@@ -154,6 +158,32 @@
             "showPopupInviteOpenRecruitmentBuildingFromFlash", "showPopupSWHelpResearchFromFlash",
         ].map((name) => [name, noSocial])),
     });
+
+    /* ---------- Battles against other players ---------- */
+
+    // The game asks before an attack, and shows the reason if it is not possible. It can not wait
+    // for a promise, hence the synchronous request (its name is explained in tools/patch_client.py)
+    window.attackFriend = (victim) => {
+        const request = new XMLHttpRequest();
+        request.open("GET", "/battles/refusal?victim=" + encodeURIComponent(victim), false);
+        try { request.send(); } catch { return TEXTS.js_offline; }
+        return request.status === 200 ? request.responseText : TEXTS.js_offline;
+    };
+
+    let lastNews = Number(GAME.parameters.serverTime);
+    async function checkNews() {
+        if (document.hidden) return;
+        try {
+            const { now, attacks } = await (await realFetch("/battles/news?since=" + lastNews)).json();
+            lastNews = now;
+            const attack = attacks.at(-1);
+            if (!attack) return;
+            const text = (attack.won ? TEXTS.js_attack_won : TEXTS.js_attack_lost)
+                .replace("{name}", () => attack.name).replace("{gold}", attack.gold);
+            // The game shows the results when it loads
+            toast(text, TEXTS.js_attack_see, () => saveAndThen(() => location.reload()));
+        } catch { /* there will be another time */ }
+    }
 
     /* ---------- Zoom ---------- */
 
@@ -346,7 +376,8 @@
         started = true;
         loader.hidden = true;
         document.body.classList.add("playing");
-        setTimeout(watchSpeed, 15000);
+        setTimeout(keepFluid, 10000);
+        setInterval(checkNews, 60000);
     }
 
     function failed(error) {
@@ -358,21 +389,55 @@
     }
     $("retry").onclick = () => location.reload();
 
-    // Offers a lower quality, once, if the device can not keep up
-    function watchSpeed() {
-        if (quality === "low" || settings.get("speed_warned", "0") === "1") return;
-        let count = 0, start = performance.now();
+    /* ---------- Fluidity ---------- */
+
+    // Frames per second that the browser manages to draw, or null if the page was hidden meanwhile
+    const measureSpeed = (ms) => new Promise((done) => {
+        let frames = 0, hidden = document.hidden;
+        const start = performance.now();
         const tick = () => {
-            if (document.hidden) { setTimeout(watchSpeed, 15000); return; }
-            count++;
-            const seconds = (performance.now() - start) / 1000;
-            if (seconds < 6) { requestAnimationFrame(tick); return; }
-            if (count / seconds < 14) {
-                settings.set("speed_warned", "1");
-                toast(TEXTS.js_slow, TEXTS.js_lower, () => setQuality(LEVELS[LEVELS.indexOf(quality) + 1]));
-            }
+            frames++;
+            hidden ||= document.hidden;
+            const time = performance.now() - start;
+            if (time < ms) requestAnimationFrame(tick); else done(hidden ? null : frames / time * 1000);
         };
         requestAnimationFrame(tick);
+    });
+
+    // The chosen quality is the maximum. While the device can not keep up, the game is drawn with fewer
+    // pixels, and with more again when there is time to spare. If that does not make it faster, because
+    // the drawing was not the problem, the sharpness is given back.
+    const SLOW = 25, STEP = 0.75, MIN_SHARPNESS = 0.3; // the game runs at 30 frames per second
+    async function keepFluid() {
+        const change = async (value) => {
+            sharpness = value;
+            layout();
+            await wait(500);
+            return await measureSpeed(3000);
+        };
+        let best = 0, pause = 15, nextDrop = 0, nextRise = 0;
+        for (;;) {
+            const speed = await measureSpeed(3000), before = sharpness, level = quality, now = performance.now() / 1000;
+            if (speed === null) { await wait(1000); continue; }
+            best = Math.max(best, speed);
+            if (speed < SLOW && before > MIN_SHARPNESS && level !== "low" && now > nextDrop) {
+                const after = await change(before * (speed < SLOW / 2 ? 0.5 : STEP));
+                if (after !== null && after < speed * 1.08 && level === quality) {
+                    await change(before);
+                    nextDrop = now + pause;
+                    pause = Math.min(pause * 2, 600);
+                }
+                nextRise = now + 30;
+            } else if (before < 1 && speed > SLOW && speed > best * 0.85 && now > nextRise) {
+                const after = await change(Math.min(1, before / STEP));
+                if (after !== null && after < SLOW && level === quality) {
+                    await change(before);
+                    nextRise = now + 120;
+                } else {
+                    nextRise = now + 10;
+                }
+            }
+        }
     }
 
     let player;
@@ -381,7 +446,7 @@
         player = window.RufflePlayer.newest().createPlayer();
         setQuality(quality);
         game.append(player);
-        // watchSpeed() already deals with slow devices, this warning would only get in the way
+        // keepFluid() already deals with slow devices, this warning would only get in the way
         const style = document.createElement("style");
         style.textContent = "#hardware-acceleration-modal { display: none !important }";
         player.shadowRoot.append(style);

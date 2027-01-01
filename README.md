@@ -45,7 +45,13 @@ Then open `http://127.0.0.1:5055/`.
 | Move the map | Drag | Drag |
 | Zoom | Mouse wheel | Pinch |
 
-The ☰ button has full screen, sound, image quality (it starts in *Ultra*) and save and exit.
+The ☰ button has full screen, sound, image quality and save and exit. The quality starts in *Ultra* and is the maximum: it lowers by itself while the device can not keep up with the game.
+
+### Battles between players
+
+From level 8, **World > Players World** shows an island with seven opponents, the other players of the server first. Conquer them all to reach the next one. The pictures of the bottom bar also have an *Attack* button.
+
+Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fell, and is told about it. Everyone can attack three times every 6 hours, and the same player every 4 hours. Players below level 8 can not be attacked, nor those who lost three times in the last 12 hours. The rules are in `battles.py`.
 
 ### From other devices
 
@@ -62,7 +68,7 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, asks the server before attacking a player, fixes the dialogs of the missions and makes the game several times faster in battles.
 
 ## On archives and accessibility to digital heritage
 

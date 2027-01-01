@@ -33,6 +33,29 @@ o cambiar una contraseña olvidada:
 .venv/bin/python tools/manage_accounts.py set-password <USERID> <nombre de jugador>
 ```
 
+## Entrar y recuperar la contraseña con Google
+
+Es opcional. Hasta que se configura, los botones de Google no aparecen. Hay que registrar el juego en Google una vez, gratis:
+
+1. Entra en <https://console.cloud.google.com/> y crea un proyecto, por ejemplo *Social Wars*.
+2. En **Google Auth Platform** (o *Pantalla de consentimiento de OAuth*), pulsa *Comenzar*: nombre de la aplicación, tu
+   correo y público **Externo**.
+3. En **Público**, pulsa **Publicar aplicación**. Si queda en *Prueba*, solo entran las personas que añadas a mano. No pide
+   verificación, porque el juego no solicita ni el nombre ni el correo.
+4. En **Clientes**, crea un cliente de tipo **Aplicación web** y añade en *URI de redireccionamiento autorizados*, tal cual:
+   `https://TU_DOMINIO/google/return`
+5. Google muestra el **ID de cliente** y el **secreto**. En el servidor (el secreto lo pide aparte, y no se ve al escribirlo):
+
+```bash
+.venv/bin/python tools/manage_accounts.py google ID_DE_CLIENTE
+```
+
+No hace falta reiniciar. El secreto queda en `data/google.json`, que nunca se publica. Para dejar de usarlo, pon `off` en
+lugar del ID.
+
+Cada jugador vincula su cuenta al crear su imperio, o después en el menú ☰ del juego. Desde entonces puede entrar con Google,
+y cambiar la contraseña con *Olvidé mi contraseña*. A quien no la vinculó se le da una nueva con `set-password`.
+
 ## Administrador
 
 Puede otorgar efectivo, oro, madera, petróleo y acero a cualquier jugador. Se crea una vez (pide la contraseña):
@@ -46,7 +69,7 @@ otorgado al entrar o recargar el juego. Si se olvida la contraseña, se repite e
 
 ## Copia de seguridad
 
-Todo lo que importa está en `saves/` (partidas) y `data/` (cuentas y clave de sesión):
+Todo lo que importa está en `saves/` (partidas) y `data/` (cuentas, clave de sesión y datos de Google):
 
 ```bash
 tar czf ~/social-war-$(date +%F).tar.gz saves data

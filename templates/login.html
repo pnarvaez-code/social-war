@@ -1,3 +1,4 @@
+{% from "google.html" import google_button %}
 <!DOCTYPE html>
 <html lang="{{ t.lang }}">
 <head>
@@ -17,10 +18,25 @@
         <div class="panel">
             {% if error %}<p class="error" role="alert">{{ t[error] }}</p>{% endif %}
 
-            {% if (player or admin) and not error and not signup %}
+            {% if notice %}<p class="{{ 'done' if notice == 'google_done' else 'error' }}" role="status">{{ t[notice] }}</p>{% endif %}
+
+            {% if recovering %}
+            <section>
+                <h2>{{ t.recover_title }}</h2>
+                <form method="post" action="/recover">
+                    <label for="name">{{ t.name }}</label>
+                    <input id="name" name="name" value="{{ recovering.name }}" readonly autocomplete="username">
+                    <label for="password">{{ t.new_password }}</label>
+                    <input id="password" name="password" type="password" required autofocus minlength="{{ limits.PASSWORD_MIN }}" maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="new-password">
+                    <button class="button primary" type="submit">{{ t.recover }}</button>
+                </form>
+            </section>
+
+            {% elif (player or admin) and not error and not signup %}
             <section>
                 {% if player %}<a class="button primary" href="/play.html">{{ t.continue_as }} {{ player.name }}</a>{% endif %}
                 {% if admin %}<a class="button" href="/admin" style="margin-top: 12px">{{ t.admin_title }}</a>{% endif %}
+                {% if google and account %}{{ google_button("link", t.google_linked if account.google else t.google_link) }}{% endif %}
                 <form method="post" action="/logout" class="switch"><button type="submit">{{ t.log_out }}</button></form>
             </section>
 
@@ -33,6 +49,7 @@
                     <label for="password">{{ t.password }}{% if local %} <em>({{ t.optional }})</em>{% endif %}</label>
                     <input id="password" name="password" type="password" {% if not local %}required{% endif %} minlength="{{ limits.PASSWORD_MIN }}" maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="new-password" aria-describedby="hint">
                     <small id="hint">{{ t.password_optional if local else t.password_hint }}</small>
+                    {% if google and not local %}<label class="check"><input name="google" type="checkbox" value="1"> {{ t.google_signup }}</label>{% endif %}
                     <button class="button primary" type="submit">{{ t.create }}</button>
                 </form>
                 {% if not local or saves_info %}<p class="switch"><a href="/">{{ t.have_account }}</a></p>{% endif %}
@@ -61,11 +78,22 @@
                     <input id="password" name="password" type="password" required maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="current-password">
                     <button class="button primary" type="submit">{{ t.log_in }}</button>
                 </form>
+                {% if google %}{{ google_button("enter", t.google_enter) }}{% endif %}
+                <details class="switch">
+                    <summary>{{ t.forgot }}</summary>
+                    <p>{{ t.forgot_google if google else t.forgot_ask }}</p>
+                    {% if google %}{{ google_button("recover", t.google_recover) }}{% endif %}
+                </details>
                 <p class="switch"><a href="/new.html">{{ t.no_account }}</a></p>
             </section>
             {% endif %}
         </div>
 
+        <nav aria-label="{{ t.language }}">
+            {% for code, name in languages.items() %}
+            <a href="/language/{{ code }}?next={{ request.path }}" lang="{{ code }}" {% if code == t.lang %}aria-current="true"{% endif %}>{{ name }}</a>
+            {% endfor %}
+        </nav>
         <footer>{{ t.credits }} · {{ version }}</footer>
     </main>
 </body>

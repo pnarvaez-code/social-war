@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         server.login_throttle.log.clear()
         server.signup_throttle.log.clear()
+        server.google_throttle.log.clear()
         quiet = contextlib.redirect_stdout(io.StringIO())
         quiet.__enter__()
         self.addCleanup(quiet.__exit__, None, None, None)
@@ -119,6 +121,35 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("100000001", save["maps"][0]["questTimes"])
         self.assertEqual(save["playerInfo"]["cash"], 76)
         self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"] or {})
+
+    def test_last_purchase(self):
+        client, userid = self.signup("Shopper")
+        save = sessions.session(userid)
+        self.send_command(client, userid, [0, "buy", [999, 1008, 50, 50, 1, 0, 0, "u", {"s": 150, "g": 75, "c": 0}], [0] * 8])
+        purchase = {"id": 1008, "costs": {"g": 75, "s": 150}}
+        self.assertEqual(save["privateState"]["last_purchase"], purchase)
+        self.send_command(client, userid, [0, "buy", [1000, 1, 52, 52, 1, 0, 0, "b"], [0] * 8]) # Free
+        info = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
+        self.assertEqual(info["privateState"]["last_purchase"], purchase)
+
+    def test_move(self):
+        client, userid = self.signup("Mover")
+        items = sessions.session(userid)["maps"][0]["items"]
+        self.send_command(client, userid, [0, "buy", [999, 1, 50, 50, 1, 0, 0, "b"], [0] * 8])
+        self.send_command(client, userid, [0, "move", [999, 60, 61, 0, "mouseUsed"], [0] * 8])
+        self.assertEqual(items["999"][:3], [1, 60, 61])
+
+    def test_all_characters_are_for_sale(self):
+        config = json.loads(server.get_game_config_json())
+        tabs = {str(tab["id"]) for tab in config["categories"]["3"]["sub"]}
+        units = [item for item in config["items"] if item["type"] == "u" and item["group_type"] != "WORKER"]
+        sold = [unit for unit in units if unit["in_store"] == "1"]
+        self.assertGreater(len(sold), 400)
+        self.assertLess(len(units) - len(sold), 5) # Those without pictures
+        for unit in sold:
+            self.assertEqual(unit["min_level"], "0", unit["name"])
+            self.assertIn(unit["subcategory2_id"], tabs, unit["name"])
+            self.assertTrue(json.loads(unit["costs"]), unit["name"])
 
     def test_game_urls_follow_the_address_bar(self):
         client, _ = self.signup("Urls")
@@ -326,10 +357,11 @@ class ServerTest(unittest.TestCase):
         client = server.app.test_client()
         for folder in ("sprites", "fx"):
             names = sorted(n for n in os.listdir(os.path.join("assets", folder)) if n.endswith(".swf"))
-            for name in names[::40]:
-                with open(os.path.join("assets", folder, name), "rb") as f:
+            for name, query in [(name, query) for name in names[::40] for query in ("", "?light")]:
+                hd = os.path.join("assets_hd", folder, name)
+                with open(hd if os.path.exists(hd) and not query else os.path.join("assets", folder, name), "rb") as f:
                     original = f.read()
-                url = f"/static/socialwars/{folder}/{name}"
+                url = f"/static/socialwars/{folder}/{name}{query}"
                 response = client.get(url, headers=PROXY)
                 data = response.get_data()
                 self.assertEqual(data[3], min(9, original[3]), name)
@@ -337,6 +369,64 @@ class ServerTest(unittest.TestCase):
                 again = client.get(url, headers={**PROXY, "If-None-Match": response.headers["ETag"]})
                 self.assertEqual(again.status_code, 304)
             self.assertEqual(client.get(f"/static/socialwars/{folder}/nothing.swf", headers=PROXY).status_code, 404)
+
+    def google(self, client, purpose, who, **changes):
+        "Goes to Google and returns, as the browser does"
+        import base64
+        import google
+        from unittest import mock
+        from urllib.parse import parse_qs, urlsplit
+        response = client.post("/google/" + purpose, headers=PROXY)
+        self.assertEqual(urlsplit(response.headers["Location"]).hostname, "accounts.google.com")
+        asked = {key: values[0] for key, values in parse_qs(urlsplit(response.headers["Location"]).query).items()}
+        self.assertEqual((asked["redirect_uri"], asked["scope"]), ("https://game.example/google/return", "openid"))
+        person = {"iss": "https://accounts.google.com", "aud": "id.apps.googleusercontent.com", "exp": 9e9, "nonce": asked["nonce"], "sub": who, **changes}
+        token = "x." + base64.urlsafe_b64encode(json.dumps(person).encode()).decode().rstrip("=") + ".x"
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps({"id_token": token}).encode())):
+            return client.get("/google/return", query_string={"state": changes.get("state", asked["state"]), "code": "c"}, headers=PROXY)
+
+    def test_google(self):
+        import google
+        client, userid = self.signup("Olvidadiza")
+        self.assertNotIn("/google/", server.app.test_client().get("/", headers=PROXY).get_data(as_text=True))
+        google.configure("id.apps.googleusercontent.com", "s3cret")
+        self.addCleanup(os.remove, google.CONFIG_FILE)
+        other = server.app.test_client()
+        page = other.get("/", headers=PROXY).get_data(as_text=True)
+        self.assertIn('action="/google/recover"', page)
+        self.assertNotIn("s3cret", page)
+
+        # Not linked yet
+        self.assertEqual(self.google(other, "recover", "ana").headers["Location"], "/")
+        self.assertEqual(other.get("/recover", headers=PROXY).status_code, 302)
+        # Only who is inside can link it
+        self.assertEqual(other.post("/google/link", headers=PROXY).headers["Location"], "/")
+        self.google(client, "link", "ana")
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
+        thief, _ = self.signup("Ladrona")
+        self.google(thief, "link", "ana")
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
+
+        # Answers that are not good
+        for changes in ({"state": "x"}, {"nonce": "x"}, {"aud": "x"}, {"iss": "x"}, {"exp": 1}):
+            self.google(other, "enter", "ana", **changes)
+            self.assertEqual(other.get("/play.html", headers=PROXY).status_code, 302, changes)
+
+        self.assertEqual(self.google(other, "enter", "ana").headers["Location"], "/play.html")
+        self.assertEqual(other.get("/play.html", headers=PROXY).status_code, 200)
+
+        phone = server.app.test_client()
+        self.assertEqual(self.google(phone, "recover", "ana").headers["Location"], "/recover")
+        self.assertEqual(phone.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).status_code, 403) # Not inside yet
+        self.assertIn("Olvidadiza", phone.get("/recover", headers=PROXY).get_data(as_text=True))
+        self.assertEqual(phone.post("/recover", data={"password": "abc"}, headers=PROXY).status_code, 400)
+        self.assertEqual(phone.post("/recover", data={"password": "nueva123"}, headers=PROXY).headers["Location"], "/play.html")
+        self.assertEqual(phone.post("/recover", data={"password": "otra1234"}, headers=PROXY).headers["Location"], "/") # Once
+        self.assertEqual(accounts.login("Olvidadiza", "nueva123")["google"], "ana")
+        self.assertIsNone(accounts.login("Olvidadiza", "secret1"))
+        self.assertEqual(client.get("/play.html", headers=PROXY).status_code, 302) # Out, with the previous one
+        accounts.set_password("Olvidadiza", "secret4", userid)
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
 
     def test_login_throttle(self):
         client = server.app.test_client()
@@ -351,6 +441,24 @@ class ServerTest(unittest.TestCase):
         info = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
         self.assertEqual(info["playerInfo"]["pid"], userid)
 
+    def test_language(self):
+        client, userid = self.signup("Idioma")
+        def config(language):
+            return client.get(DYNAMIC + "/get_game_config.php", query_string={**self.params(userid), "language": language}, headers=PROXY).json
+        names = [next(item["name"] for item in config(language)["items"] if item["id"] == "1") for language in ("en", "es", "xx")]
+        self.assertEqual(names, ["House I", "Casa I", "House I"])
+        english, spanish = config("en"), config("es")
+        for path in ("items", "levels", "categories"): # Only what can be read
+            self.assertEqual(len(english[path]), len(spanish[path]))
+        self.assertEqual([{**item, "name": ""} for item in english["items"]], [{**item, "name": ""} for item in spanish["items"]])
+
+        spanish = {**PROXY, "Accept-Language": "es-PY"}
+        self.assertIn('"getText": "es.mo"', client.get("/play.html", headers=spanish).get_data(as_text=True))
+        response = client.get("/language/en?next=//evil.example", headers=spanish) # The one chosen wins
+        self.assertEqual(response.headers["Location"], "/")
+        self.assertIn('"getText": ""', client.get("/play.html", headers=spanish).get_data(as_text=True))
+        self.assertEqual(client.get("/locale/xx.mo").status_code, 404)
+
     def test_hd_assets(self):
         client = server.app.test_client()
         picture = client.get("/static/socialwars/images/en/quests/quest-1.jpg")
@@ -360,8 +468,33 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(client.get("/static/socialwars/images/collectibles3.png").data[:4], b"\x89PNG")
         # The game needs the thumbnails as they are
         self.assertEqual(client.get("/static/socialwars/thumbs/" + os.listdir("assets/thumbs")[0]).data[:2], b"\xff\xd8")
+        # Those of twice the size are asked for with another name
+        small, big = (client.get(f"/static/socialwars/thumbs/{folder}1008_bazooka_1_m.jpg") for folder in ("", "hd/"))
+        self.assertEqual((big.data[:2], big.mimetype), (b"\xff\xd8", "image/jpeg"))
+        self.assertIn(b"\x08\x00\x5a\x00\x5a", small.data) # 90x90
+        self.assertIn(b"\x08\x00\xb4\x00\xb4", big.data) # 180x180
+        self.assertEqual(len(os.listdir("assets_hd/thumbs/hd")), len(os.listdir("assets/thumbs")))
         for path in ("../server.py", "..%2fserver.py", "%2e%2e/server.py"):
             self.assertEqual(client.get("/static/socialwars/" + path).status_code, 404)
+
+    def test_hd_sprites(self):
+        sys.path.insert(0, "tools")
+        try:
+            from make_hd_sprites import BITMAPS, read_tags
+        except ImportError as e:
+            self.skipTest(str(e))
+        client = server.app.test_client()
+        files = sorted(f for f in os.listdir("assets_hd/sprites") if f.endswith(".swf"))
+        self.assertGreater(len(files), 600)
+        for name in files[::25]:
+            hd, light = client.get("/static/socialwars/sprites/" + name).data, client.get(f"/static/socialwars/sprites/{name}?light").data
+            self.assertLessEqual(hd[3], 9) # Later versions of Flash are slow
+            self.assertGreater(len(hd), len(light))
+            header, tags = read_tags(zlib.decompress(hd[8:]))
+            original_header, original = read_tags(zlib.decompress(light[8:]) if light[:3] == b"CWS" else light[8:])
+            self.assertEqual(header, original_header)
+            # The same pieces, save for the format of the pictures
+            self.assertEqual(*([(code in BITMAPS or code, tag[:2]) for code, tag in all_tags] for all_tags in (tags, original)))
 
     def test_client_files(self):
         client = server.app.test_client()
@@ -385,6 +518,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(zlib.decompress(game[8:]), zlib.decompress(expected[8:]))
 
 class TextsTest(unittest.TestCase):
+    def test_site_in_both_languages(self):
+        with open("site/index.html", encoding="utf-8") as f:
+            page = f.read()
+        self.assertEqual(page.count('<span lang="es">'), page.count('</span><span lang="en">'))
+        with open("site/config.js", encoding="utf-8") as f: # The repository is public
+            self.assertIn('GAME_URL = "";', f.read())
+
+    def test_game_texts(self):
+        import gettext
+        import languages
+        texts = languages.catalog("es")
+        loaded = gettext.GNUTranslations(io.BytesIO(languages.catalog_mo("es")))
+        codes = re.compile(r"#\d+#|</?[a-zA-Z][^>]*>")
+        for english, spanish in texts.items():
+            self.assertEqual(loaded.gettext(english), spanish)
+            self.assertEqual(sorted(codes.findall(english)), sorted(codes.findall(spanish)), english)
+
     def test_same_texts_in_every_language(self):
         from texts import TEXTS
         self.assertEqual(TEXTS["en"].keys(), TEXTS["es"].keys())

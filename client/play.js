@@ -92,12 +92,19 @@
 
     new ResizeObserver(layout).observe(stage);
 
+    // With less quality, or little memory, the buildings and the characters are the small ones of the original
+    const LIGHT = quality === "medium" || quality === "low" || navigator.deviceMemory < 4;
+
     /* ---------- Network: know when the game has saved ---------- */
 
     let saving = 0;
     const realFetch = window.fetch;
     window.fetch = async (resource, options) => {
         const url = typeof resource === "string" ? resource : resource.url ?? String(resource);
+        if (LIGHT && url.includes("/sprites/")) {
+            const light = url + (url.includes("?") ? "&" : "?") + "light";
+            return realFetch(typeof resource === "string" ? light : new Request(light, resource), options);
+        }
         if (!url.includes("/command.php")) return realFetch(resource, options);
         saving++;
         try {
@@ -359,8 +366,13 @@
     menu.addEventListener("click", (event) => { if (event.target === menu || event.target.closest("[data-close]")) menu.close(); });
     $("sound").onclick = () => setSound($("sound").getAttribute("aria-pressed") !== "true");
     $("fullscreen").onclick = () => { menu.close(); toggleFullscreen().catch(() => {}); };
+    for (const input of document.getElementsByName("language")) input.onchange = () => {
+        document.cookie = `language=${input.value}; path=/; max-age=31536000; samesite=lax`;
+        menu.close();
+        saveAndThen(() => location.reload());
+    };
     $("reload").onclick = () => { menu.close(); saveAndThen(() => location.reload()); };
-    $("exit").addEventListener("submit", (event) => { event.preventDefault(); menu.close(); saveAndThen(() => event.target.submit()); });
+    for (const form of menu.querySelectorAll("form")) form.onsubmit = (event) => { event.preventDefault(); menu.close(); saveAndThen(() => form.submit()); };
     for (const input of document.getElementsByName("quality")) input.onchange = () => setQuality(input.value);
 
     const standalone = navigator.standalone || matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;

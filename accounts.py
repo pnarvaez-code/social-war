@@ -88,8 +88,9 @@ def set_password(name: str, password: str, userid: str):
         if name.casefold() in accounts:
             raise ValueError("name taken by another empire")
         accounts[name.casefold()] = {"name": name, "password": generate_password_hash(password), "userid": userid}
-        if any(v.get("admin") for v in before.values() if v["userid"] == userid):
-            accounts[name.casefold()]["admin"] = True
+        for account in before.values():
+            if account["userid"] == userid:
+                accounts[name.casefold()].update({key: account[key] for key in ("admin", "google") if key in account})
         _store(accounts)
 
 def set_admin(name: str, password: str):
@@ -111,6 +112,21 @@ def change(name: str, **values):
 
 def change_password(name: str, password: str):
     change(name, password=generate_password_hash(password))
+
+def by_userid(userid: str) -> dict:
+    return next((a for a in all_accounts().values() if userid and a["userid"] == userid), None)
+
+def by_google(who: str) -> dict:
+    return next((a for a in all_accounts().values() if who and a.get("google") == who), None)
+
+def link_google(name: str, who: str) -> bool:
+    "Each Google account is of one player only"
+    with lock:
+        owner = by_google(who)
+        if owner and owner["name"].casefold() != name.casefold():
+            return False
+        change(name, google=who)
+        return True
 
 def stamp(account: dict) -> str:
     "Changes with the password, so the sessions opened with the previous one are no longer valid"

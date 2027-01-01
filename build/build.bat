@@ -26,6 +26,7 @@ pyinstaller ^
  --add-data "..\..\assets_hd;assets_hd" ^
  --add-data "..\..\client;client" ^
  --add-data "..\..\config;config" ^
+ --add-data "..\..\locale;locale" ^
  --add-data "..\..\stub;stub" ^
  --add-data "..\..\templates;templates" ^
  --add-data "..\..\villages;villages" ^

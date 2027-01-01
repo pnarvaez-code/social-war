@@ -49,6 +49,14 @@ The ☰ button has full screen, sound, image quality and save and exit. The qual
 
 Turrets and bunkers, like the walls, stay in the mouse to place several in a row. Click on an occupied place to stop.
 
+To move a building, click on it and on **MOVE**, and then on its new place.
+
+All the characters are for sale in **BUILD > Attack**, from the first level: soldiers, vehicles, aircrafts, robots, drones and dragons. Over the store is your last purchase, and what it cost.
+
+### Languages
+
+The game is in English and Spanish: it starts in that of the browser, and the login page and the ☰ menu change it. The translation is in `locale/es.json`, with the original texts at the left. The pictures with letters, such as the news, are only in English.
+
 ### Missions
 
 Each mission can be played every 4 hours, or before by paying some cash: one for each 10 minutes left. The price is `QUEST_SPEEDUP_PRICING` in `config/main.json`: minutes, and cash for them.
@@ -66,7 +74,13 @@ Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fe
 
 Whoever does not play on the server itself needs a name and a password. See `tools/manage_accounts.py` to give them to an existing empire.
 
+Players can also enter, and recover a forgotten password, with the Google account they have linked, once the server is [registered in Google](deploy/README.md).
+
 An administrator, created with `python tools/manage_accounts.py create-admin <name>`, can give cash and resources to the players at `/admin`.
+
+### The page of the project
+
+`site/` is published at <https://pnarvaez-code.github.io/social-war> by `.github/workflows/pages.yml`, with every change in `main`. GitHub Pages can not run the game, which needs its server. For the page to have a *Play now* button, put the address of the game in the variable `GAME_URL` of the repository (*Settings > Secrets and variables > Actions > Variables*) and run the workflow again.
 
 ## Development
 
@@ -74,7 +88,8 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
+  - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. With *Medium* or *Low* quality, or on a device with little memory, the game uses the original buildings and characters.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
 
 ## On archives and accessibility to digital heritage
 

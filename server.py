@@ -47,10 +47,12 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import safe_join
 import accounts
 import battles
+import google
 import grants
 from command import command
 from engine import timestamp_now
-from texts import get_texts
+import languages
+from texts import get_language, get_texts
 from version import version_name
 from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, STUB_DIR, TEMPLATES_DIR
 from constants import Quests
@@ -100,6 +102,7 @@ print (" [+] Configuring server routes...")
 # HELPERS #
 ###########
 
+google_throttle = accounts.Throttle(attempts=20, seconds=60 * 5)
 login_throttle = accounts.Throttle(attempts=10, seconds=60 * 5)
 signup_throttle = accounts.Throttle(attempts=5, seconds=60 * 60)
 
@@ -113,7 +116,17 @@ def is_local() -> bool:
 def current_player() -> str:
     "USERID of who is logged in, or None"
     USERID = session.get("USERID")
-    return USERID if USERID in all_saves_userid() else None
+    if USERID not in all_saves_userid():
+        return None
+    if "STAMP" in session: # Whoever was inside with a previous password goes out
+        account = accounts.by_userid(USERID)
+        if account and accounts.stamp(account) != session["STAMP"]:
+            return None
+    return USERID
+
+def current_account() -> dict:
+    "Account of who is logged in. None also for who plays at this computer without one"
+    return current_admin() or accounts.by_userid(current_player())
 
 def current_admin() -> dict:
     "Account of the administrator who is logged in, or None"
@@ -152,6 +165,9 @@ def enter(USERID: str):
     session.clear()
     session.permanent = True
     session["USERID"] = USERID
+    account = accounts.by_userid(USERID)
+    if account:
+        session["STAMP"] = accounts.stamp(account)
     print("[LOGIN] USERID:", USERID)
     return redirect("/play.html")
 
@@ -163,6 +179,8 @@ def login_page(error: str = None, status: int = 200):
         t=get_texts(request), error=error, local=local, admin=current_admin(),
         saves_info=all_saves_info() if local else [],
         player=save_info(USERID) if USERID else None,
+        google=google.config() is not None, account=current_account(), notice=session.pop("NOTICE", None),
+        recovering=recovering() if request.path == "/recover" else None,
         name=request.form.get("name", ""), signup=request.path == "/new.html",
         limits=accounts, version=version_name), status
 
@@ -170,6 +188,10 @@ def login_page(error: str = None, status: int = 200):
 def gzipped_file(path: str, mtime: float) -> bytes:
     with open(path, "rb") as f:
         return gzip.compress(f.read(), 6)
+
+@app.context_processor
+def page_variables():
+    return {"languages": languages.LANGUAGES}
 
 @app.after_request
 def finish_response(response):
@@ -243,12 +265,94 @@ def new():
     USERID = accounts.create(name, password, lambda: new_village(name))
     if USERID is None:
         return login_page("error_taken", 409)
-    return enter(USERID)
+    response = enter(USERID)
+    return ask_google("link") if request.form.get("google") and google.config() else response
+
+@app.route("/language/<language>")
+def choose_language(language):
+    page = request.args.get("next")
+    response = redirect(page if page in ("/", "/new.html") else "/")
+    if language in languages.LANGUAGES:
+        response.set_cookie("language", language, max_age=60 * 60 * 24 * 365, samesite="Lax")
+    return response
 
 @app.route("/logout", methods=['POST'])
 def logout():
     session.clear()
     return redirect("/")
+
+## GOOGLE
+
+def google_return_url() -> str:
+    "Google only accepts the addresses that the owner of the server wrote there"
+    return (PUBLIC_URL or request.host_url.rstrip("/")) + "/google/return"
+
+def notice(text: str):
+    session["NOTICE"] = text
+    return redirect("/")
+
+def ask_google(purpose: str):
+    url, kept = google.begin(google_return_url(), get_language(request))
+    session["GOOGLE"] = {**kept, "purpose": purpose}
+    return redirect(url)
+
+@app.route("/google/<purpose>", methods=['POST'])
+def google_begin(purpose):
+    """enter: to play. recover: to choose another password. link: an account that is already inside, to do the
+    other two from then on"""
+    if purpose not in ("enter", "recover", "link") or not google.config():
+        return notice("google_failed")
+    if not google_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429)
+    if purpose == "link" and current_account() is None:
+        return redirect("/")
+    return ask_google(purpose)
+
+@app.route("/google/return")
+def google_return():
+    kept = session.pop("GOOGLE", None)
+    if request.args.get("error") == "access_denied": # They changed their mind
+        return redirect("/")
+    try:
+        who = google.finish(kept, request.args.get("state"), request.args.get("code"), google_return_url())
+    except google.GoogleError as e:
+        print("[GOOGLE]", e)
+        return notice("google_failed")
+    if kept["purpose"] == "link":
+        account = current_account()
+        if account is None:
+            return redirect("/")
+        return notice("google_done" if accounts.link_google(account["name"], who) else "google_taken")
+    account = accounts.by_google(who)
+    if account is None or not (account.get("admin") or account["userid"] in all_saves_userid()):
+        return notice("google_unknown")
+    if kept["purpose"] == "recover":
+        session["RECOVER"] = {"name": account["name"], "stamp": accounts.stamp(account), "time": timestamp_now()}
+        return redirect("/recover")
+    return enter_admin(account) if account.get("admin") else enter(account["userid"])
+
+def recovering() -> dict:
+    "The account whose password can be changed without the previous one: for a while, and once"
+    data = session.get("RECOVER")
+    account = accounts.all_accounts().get(data["name"].casefold()) if data else None
+    if account and accounts.stamp(account) == data["stamp"] and timestamp_now() - data["time"] < google.MAX_SECONDS:
+        return account
+    return None
+
+@app.route("/recover", methods=['GET', 'POST'])
+def recover():
+    account = recovering()
+    if account is None:
+        return redirect("/")
+    if request.method == "GET":
+        return login_page()
+    password = request.form.get("password", "")
+    if accounts.check_new(account["name"], password):
+        return login_page("error_password", 400)
+    accounts.change_password(account["name"], password)
+    print("[GOOGLE] New password for:", account["name"])
+    account = accounts.all_accounts()[account["name"].casefold()]
+    return enter_admin(account) if account.get("admin") else enter(account["userid"])
 
 ## ADMINISTRATION
 
@@ -331,7 +435,7 @@ def play():
     print("[PLAY] USERID:", USERID)
     url = PUBLIC_URL or request.host_url.rstrip("/")
     static_url = url + __STATIC_ROOT
-    t = get_texts(request)
+    language, t = get_language(request), get_texts(request)
     game = {
         "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}?v={client_version()}",
         "parameters": {
@@ -341,7 +445,8 @@ def play():
             "skiphash12341": "notnull",
             "fb_sig_user": USERID,
             "user_key": "123456789",
-            "language": "en",
+            "language": language,
+            "getText": "" if language == languages.DEFAULT else f"{language}.mo", # The game adds /locale/
             "accessToken": "none",
             "sex": "m",
             "lastLoggedIn": "1349266517",
@@ -354,11 +459,20 @@ def play():
         },
         "texts": {key: text for key, text in t.items() if key.startswith("js_")},
     }
-    return render_template("play.html", t=t, save_info=save_info(USERID), game=game, version=version_name)
+    return render_template("play.html", t=t, google=google.config() is not None and current_account(), save_info=save_info(USERID), game=game, version=version_name)
 
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "version": version_name})
+
+@app.route("/locale/<language>.mo")
+def game_texts(language):
+    if language not in languages.LANGUAGES:
+        return ("", 404)
+    response = Response(languages.catalog_mo(language), mimetype="application/octet-stream")
+    response.headers["Cache-Control"] = "no-cache"
+    response.add_etag()
+    return response.make_conditional(request)
 
 @app.route("/crossdomain.xml")
 def crossdomain():
@@ -395,10 +509,10 @@ def manifest():
 
 ## GAME STATIC
 
-def fast_animation(path):
+def fast_animation(directory, path):
     """A file of units, buildings or effects, saying that it is for Flash 9. With later versions each change of
     frame costs several milliseconds (see CONSTRUCT_CHILDREN in tools/patch_client.py)"""
-    file = safe_join(ASSETS_DIR, path)
+    file = safe_join(directory, path)
     if not file or not os.path.isfile(file):
         abort(404)
     with open(file, "rb") as f:
@@ -415,9 +529,15 @@ def fast_animation(path):
 def static_assets_loader(path):
     # HD version first, if there is one
     hd_path = safe_join(ASSETS_HD_DIR, path)
+    if "light" in request.args: # A device that would not keep up with the HD characters and buildings
+        hd_path = None
+    if path.startswith("thumbs/hd/"):
+        if not hd_path or not os.path.isfile(hd_path):
+            return send_from_directory(ASSETS_DIR, path.replace("hd/", "", 1), max_age=86400)
+        return send_from_directory(ASSETS_HD_DIR, path, max_age=86400)
     directory = ASSETS_HD_DIR if hd_path and os.path.isfile(hd_path) else ASSETS_DIR
-    if directory == ASSETS_DIR and path.startswith(("sprites/", "fx/")) and path.endswith(".swf"):
-        return fast_animation(path)
+    if path.startswith(("sprites/", "fx/")) and path.endswith(".swf"):
+        return fast_animation(directory, path)
     response = send_from_directory(directory, path, max_age=86400)
     if directory == ASSETS_HD_DIR:
         response.mimetype = "application/x-shockwave-flash" # Also those named .jpg and .png
@@ -445,7 +565,7 @@ def get_game_config_response():
 
     # print(f"get_game_config: USERID: {USERID}. --", request.values)
     print(f"[CONFIG] USERID {USERID}.")
-    return Response(get_game_config_json(), mimetype="application/json")
+    return Response(get_game_config_json(language), mimetype="application/json")
 
 @app.route(__DYNAMIC_ROOT + "/get_player_info.php", methods=['POST'])
 @player_required

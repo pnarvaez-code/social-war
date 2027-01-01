@@ -18,3 +18,4 @@ body { margin: 0; background: var(--olive-900); color: var(--paper); -webkit-tex
 .button:hover { filter: brightness(1.12); }
 .button:active { transform: translateY(1px); }
 :focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+.button.google { gap: 10px; border-color: #747775; background: #fff; color: #1f1f1f; }

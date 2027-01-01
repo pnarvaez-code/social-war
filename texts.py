@@ -1,4 +1,6 @@
-"Texts of the pages around the game (the game itself is only in English)"
+"Texts of the pages around the game. Those of the game are in locale/"
+
+from languages import DEFAULT, LANGUAGES
 
 TEXTS = {
     "en": {
@@ -17,7 +19,22 @@ TEXTS = {
         "password": "Password",
         "have_account": "I already have an empire",
         "no_account": "I want a new empire",
-        "password_hint": "At least 6 characters. There is no way to recover it, so keep it safe.",
+        "password_hint": "At least 6 characters.",
+        "google_enter": "Continue with Google",
+        "google_recover": "Recover with Google",
+        "google_link": "Link my Google account",
+        "google_linked": "Linked. Use another Google account",
+        "google_signup": "Link my Google account, to recover the password if I forget it",
+        "google_done": "Your Google account is linked: you can enter with it, and recover your password.",
+        "google_unknown": "That Google account is not linked to any empire. Enter with your name and password, and link it.",
+        "google_taken": "That Google account is already of another player.",
+        "google_failed": "Google did not answer as expected. Try again.",
+        "forgot": "I forgot my password",
+        "forgot_google": "If you linked your Google account, choose it and you can write a new password.",
+        "forgot_ask": "Ask whoever runs this server for a new one.",
+        "recover_title": "Choose another password",
+        "new_password": "New password",
+        "recover": "Save and enter",
         "password_optional": "Only needed to play from another device",
         "optional": "optional",
         "error_login": "That name and password do not match.",
@@ -28,6 +45,7 @@ TEXTS = {
         "credits": "Preservation project by the Social Warriors team",
         "loading": "Loading the battlefield…",
         "loading_slow": "The first time takes a little longer.",
+        "language": "Language",
         "menu": "Menu",
         "resume": "Back to the game",
         "fullscreen": "Full screen",
@@ -106,7 +124,22 @@ TEXTS = {
         "password": "Contraseña",
         "have_account": "Ya tengo un imperio",
         "no_account": "Quiero un imperio nuevo",
-        "password_hint": "Mínimo 6 caracteres. No se puede recuperar, así que guárdala bien.",
+        "password_hint": "Mínimo 6 caracteres.",
+        "google_enter": "Continuar con Google",
+        "google_recover": "Recuperar con Google",
+        "google_link": "Vincular mi cuenta de Google",
+        "google_linked": "Vinculada. Usar otra cuenta de Google",
+        "google_signup": "Vincular mi cuenta de Google, para recuperar la contraseña si la olvido",
+        "google_done": "Tu cuenta de Google está vinculada: puedes entrar con ella y recuperar tu contraseña.",
+        "google_unknown": "Esa cuenta de Google no está vinculada a ningún imperio. Entra con tu nombre y contraseña, y vincúlala.",
+        "google_taken": "Esa cuenta de Google ya es de otro jugador.",
+        "google_failed": "Google no respondió como se esperaba. Inténtalo otra vez.",
+        "forgot": "Olvidé mi contraseña",
+        "forgot_google": "Si vinculaste tu cuenta de Google, elígela y podrás escribir una contraseña nueva.",
+        "forgot_ask": "Pide una nueva a quien administra este servidor.",
+        "recover_title": "Elige otra contraseña",
+        "new_password": "Contraseña nueva",
+        "recover": "Guardar y entrar",
         "password_optional": "Solo hace falta para jugar desde otro dispositivo",
         "optional": "opcional",
         "error_login": "El nombre y la contraseña no coinciden.",
@@ -117,6 +150,7 @@ TEXTS = {
         "credits": "Proyecto de preservación del equipo Social Warriors",
         "loading": "Cargando el campo de batalla…",
         "loading_slow": "La primera vez tarda un poco más.",
+        "language": "Idioma",
         "menu": "Menú",
         "resume": "Volver al juego",
         "fullscreen": "Pantalla completa",
@@ -131,7 +165,7 @@ TEXTS = {
         "exit": "Guardar y salir",
         "help": "Cómo se juega",
         "help_touch": "Toca para seleccionar. Arrastra para mover el mapa. Pellizca para hacer zoom.",
-        "help_attack": "Desde el nivel 8 puedes atacar a otros jugadores: pulsa World, o su foto en la barra de amigos.",
+        "help_attack": "Desde el nivel 8 puedes atacar a otros jugadores: pulsa MUNDO, o su foto en la barra de amigos.",
         "help_mouse": "Haz clic para seleccionar. Arrastra para mover el mapa. Gira la rueda del ratón para acercar o alejar donde apuntas.",
         "install_ios": "Para pantalla completa en iPhone: Compartir → Añadir a pantalla de inicio.",
         "rotate": "Gira el teléfono para ver más.",
@@ -181,5 +215,10 @@ TEXTS = {
     },
 }
 
+def get_language(request) -> str:
+    "The one chosen in the page, or that of the browser"
+    chosen = request.cookies.get("language")
+    return chosen if chosen in LANGUAGES else request.accept_languages.best_match(list(LANGUAGES)) or DEFAULT
+
 def get_texts(request) -> dict:
-    return TEXTS[request.accept_languages.best_match(list(TEXTS)) or "en"]
+    return TEXTS[get_language(request)]

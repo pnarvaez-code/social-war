@@ -13,6 +13,10 @@ Builds the game client used by the page (assets_hd/flash/) from the original one
 
  - Dialogs of the missions, which could not be read (see WRITE_LETTERS).
 
+ - The store has all the characters, with all that they cost, and the last purchase (see patch_store and SHOW_PURCHASE).
+
+ - A button to move the buildings (see MOVE_BUTTON).
+
  - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
 
     python tools/patch_client.py
@@ -67,10 +71,12 @@ def assemble(lines, names, code_after=0, blocks={}):
             code += b"\x49\0"
         elif op == "byte":
             code += bytes([0x24, int(args[0]) & 255])
+        elif op == "short":
+            code += b"\x25" + u30(int(args[0]))
         elif op in ("find", "class", "get", "set"): # "class" goes before the arguments of "new"
             code += bytes([{"find": 0x60, "class": 0x5d, "get": 0x66, "set": 0x61}[op]]) + u30(names[args[0]])
-        elif op == "array":
-            code += bytes([0x56, int(args[0])])
+        elif op in ("array", "object"): # with so many values, or texts and values
+            code += bytes([0x56 if op == "array" else 0x55, int(args[0])])
         elif op in ("call", "callvalue", "new"): # without and with a result
             code += {"call": b"\x4f", "callvalue": b"\x46", "new": b"\x4a"}[op] + u30(names[args[0]]) + u30(int(args[1]))
         elif op == "string":
@@ -186,15 +192,31 @@ NAMES = {
     "TextFieldUtil": 36, "setHTML": 38, "Talk.field": 2343, "text": 261, "currentLetter": 5404, "substr": 881,
     "mState": 337, "STATE_CONSTRUCT": 2217, "inConstruction": 679, "stepConstruct": 12552, "Items": 66, "globals": 169,
     "CONSTRUCTING_TIME": 17542, "'Constructing": 14244, "STATE_INQUIRE": 747, "selectedBuilding": 314, "subcat_functional": 304,
-    "SUBCATFUNC_BUILDING_TOWER": 3073,
+    "SUBCATFUNC_BUILDING_TOWER": 3073, "scaleX": 166, "scaleY": 212, "smoothing": 763, "height": 119, "draw": 674, "Matrix": 1114,
     "Math": 26, "ceil": 397, "Language": 7, "getLiteral": 8, "Config": 37, "QUESTS_PERIOD_HOURS": 4804, "PopupConfirm": 565,
     "openPopupMission": 12668, "_selectedQuest": 4029, "_questsInfo": 2751, "clip.id": 1845, "quest.id": 93,
     "_timeForNextQuestPlay": 6371, "Player": 56, "canAfford": 605, "COST_CASH": 298, "moneyConfirm": 1258, "Commands": 86,
-    "queueCommand": 168, "CmdSetQuestVar": 3688, "questTimes": 4818, "setResource": 200, "'c": 994,
+    "queueCommand": 168, "CmdSetQuestVar": 3688, "questTimes": 4818, "setResource": 200, "'c": 994, "arItemList": 539, "concat": 606, "'u": 2396,
+    "ButtonSmallWithIconResourcesMC": 2123, "cashButton": 2440, "lblBuyFor": 5316, "x": 24, "y": 25, "addChild": 61,
+    "mouseEnabled": 186, "mouseChildren": 281, "InfoButtonUnit": 5222, "menu": 1285, "type": 248, "id": 93,
+    "item": 819, "bufHolder": 6833, "getChildByName": 288, "removeChild": 114, "parent": 141, "name": 207,
+    "args": 205, "push": 31, "privateState": 416, "buildingReference": 16, "building": 47, "cost_unit_cash": 3426, "costs": 462,
+    "storeWindow": 445, "SubCategory": 2461, "setText": 71, "deseleccionar": 20055, "items": 137, "getItem": 165, "width": 97,
+    "'id": 63, "'costs": 647, "'g": 373, "'w": 758, "'o": 799, "'s": 650, "'gold": 1537, "'wood": 2388, "'oil": 2815, "'steel": 2900,
+    "'cash": 754,
+    "extendedPortrait": 111, "btPutInStorage": 2339, "eElement": 214, "IsoBuilding": 52, "MouseEvent": 23,
+    "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
 }
 
 # Texts that the original does not have. They go after its own, whose positions do not change
 NEW_TEXTS = {
+    "'second_price": "second_price",
+    "'last_purchase": "last_purchase",
+    "'last_purchase_text": "Last purchase: #0# for #1#",
+    "'plus": " + ",
+    "'space": " ",
+    "'MOVE": "MOVE",
+    "'hd": "hd/",
     "'skip_wait": "skip_wait",
     "'pay_or_wait": "You can play this mission once per #0# hours.<br/>Please wait #1#:#2#:#3#.<br/>Play it now for #4# cash?",
     "'QUEST_SPEEDUP_PRICING": "QUEST_SPEEDUP_PRICING",
@@ -778,8 +800,419 @@ def patch_missions(abc, names):
     method.insert(37, assemble(CHARGE, names))
     return method.save(4)
 
+# The characters, which are a category apart, go to the store with the buildings of the army. This is done to
+# the list of a category, when the window of the store makes it
+ADD_UNITS = """
+    arg
+    byte 3
+    equals
+    iffalse over
+    find Base
+    get Items
+    get arItemList
+    byte 7
+    get [index]
+    callvalue concat 1
+"""
+
+# The store only had things with one price, and would only show the last one of the characters. Another button goes
+# over the one of the first price. "this" is the card of something in the store, used again in every page
+SECOND_PRICE = """
+    load 12 // which of the prices
+    byte 1
+    if_not_greater over
+    class ButtonSmallWithIconResourcesMC
+    new ButtonSmallWithIconResourcesMC 0
+    store 3
+    load 3
+    string second_price
+    set name
+    load 3
+    this
+    get cashButton
+    get x
+    set x
+    load 3
+    this
+    get cashButton
+    get y
+    byte 27
+    subtract
+    set y
+    load 3
+    false
+    set mouseEnabled
+    load 3
+    false
+    set mouseChildren
+    this
+    get lblBuyFor
+    this
+    get lblBuyFor
+    get y
+    byte 27
+    subtract
+    set y
+    this
+    load 3
+    call addChild 1
+"""
+# With smaller letters, if it does not fit
+FIT_PRICE = """
+    find GameStatic
+    load 3
+    get lbl
+    load 3
+    get lbl
+    get text
+    call setText 2
+"""
+REMOVE_SECOND_PRICE = """
+    this
+    string second_price
+    callvalue getChildByName 1
+    iffalse over
+    this
+    this
+    string second_price
+    callvalue getChildByName 1
+    call removeChild 1
+    this
+    get lblBuyFor
+    this
+    get lblBuyFor
+    get y
+    byte 27
+    add
+    set y
+"""
+REMOVE_INFO = """
+    this
+    get menu
+    iffalse over
+    this
+    get menu
+    get parent
+    iffalse over
+    this
+    get menu
+    get parent
+    this
+    get menu
+    call removeChild 1
+"""
+
+# What a character can do, as with the buildings that train them. With the mouse over it, and not before, because
+# this loads its animation and there are hundreds
+UNIT_INFO = """
+    this
+    get item
+    get type
+    string u
+    equals
+    iffalse over
+    this
+    get menu
+    find InfoButtonUnit
+    istype
+    iftrue over
+    this
+    get bufHolder
+    this
+    get menu
+    call removeChild 1
+    this
+    class InfoButtonUnit
+    this
+    get item
+    get id
+    string
+    new InfoButtonUnit 2
+    set menu
+    this
+    get menu
+    false
+    set mouseEnabled
+    this
+    get menu
+    false
+    set mouseChildren
+    this
+    get bufHolder
+    this
+    get menu
+    call addChild 1
+"""
+
+# The last thing that was bought, for the store and for the server, with what it cost: {id, costs}. "args" are those of
+# the command that is going to be sent
+def remember_purchase(item, costs):
+    return f"""
+    find args
+    {costs}
+    call push 1
+    find Base
+    get Player
+    get privateState
+    string last_purchase
+    string id
+    {item}
+    string costs
+    {costs}
+    object 2
+    set [index]
+"""
+BOUGHT = "arg\nget buildingReference\nget building\n"
+WITH_RESOURCES = remember_purchase(BOUGHT + "get id", BOUGHT + "get costs")
+WITH_CASH = remember_purchase(BOUGHT + "get id", "string c\n" + BOUGHT + "get cost_unit_cash\nobject 1")
+FROM_COLLECTION = remember_purchase("arg", "string c\nload 2\nobject 1")
+
+# Over the window of the store, as one more tab. "this" has the store
+SHOW_PURCHASE = """
+    this
+    get storeWindow
+    string last_purchase
+    callvalue getChildByName 1
+    iffalse new
+    this
+    get storeWindow
+    this
+    get storeWindow
+    string last_purchase
+    callvalue getChildByName 1
+    call removeChild 1
+new:
+    find Base
+    get Player
+    get privateState
+    string last_purchase
+    get [index]
+    iffalse over
+    find Base
+    get Player
+    get privateState
+    string last_purchase
+    get [index]
+    string costs
+    get [index]
+    store COSTS
+    string
+    store TEXT
+""" + "".join(f"""
+    load COSTS
+    string {kind}
+    get [index]
+    iffalse no_{name}
+    load TEXT
+    iffalse first_{name}
+    load TEXT
+    string plus
+    add
+    store TEXT
+first_{name}:
+    load TEXT
+    load COSTS
+    string {kind}
+    get [index]
+    add
+    string space
+    add
+    find Language
+    string {name}
+    callvalue getLiteral 1
+    add
+    store TEXT
+no_{name}:
+""" for kind, name in (("g", "gold"), ("w", "wood"), ("o", "oil"), ("s", "steel"), ("c", "cash"))) + """
+    class SubCategory
+    new SubCategory 0
+    store TAB
+    load TAB
+    string last_purchase
+    set name
+    load TAB
+    find Language
+    string last_purchase_text
+    find Base
+    get Items
+    get items
+    find Base
+    get Player
+    get privateState
+    string last_purchase
+    get [index]
+    string id
+    get [index]
+    callvalue getItem 1
+    get name
+    load TEXT
+    array 2
+    callvalue getLiteral 2
+    call setText 1
+    load TAB
+    call deseleccionar 0
+    load TAB
+    false
+    set mouseEnabled
+    load TAB
+    false
+    set mouseChildren
+    load TAB
+    byte 20
+    set x
+    load TAB
+    byte -40
+    set y
+    this
+    get storeWindow
+    load TAB
+    call addChild 1
+"""
+
+# A button to move what is selected, where no panel has anything: under the numbers. The original has what it does,
+# but not the button. The place is relative to the button that takes it to the storage, at the other side
+MOVE_BUTTON = """
+    this
+    get extendedPortrait
+    get btPutInStorage
+    iffalse over
+    this
+    get eElement
+    find IsoBuilding
+    istype
+    iffalse over
+    class ButtonSmallOnlyText
+    new ButtonSmallOnlyText 0
+    store 1
+    load 1
+    this
+    get extendedPortrait
+    get btPutInStorage
+    get x
+    short 358
+    subtract
+    set x
+    load 1
+    this
+    get extendedPortrait
+    get btPutInStorage
+    get y
+    byte 40
+    add
+    set y
+    find GameStatic
+    load 1
+    get lbl
+    find Language
+    string MOVE
+    callvalue getLiteral 1
+    call setText 2
+    load 1
+    false
+    set mouseChildren
+    load 1
+    true
+    set buttonMode
+    load 1
+    find MouseEvent
+    get CLICK
+    this
+    get moveItem
+    call addEventListener 2
+    this
+    get extendedPortrait
+    load 1
+    call addChild 1
+"""
+
+def patch_panels(abc, names):
+    method = Method(abc, 886, 466) # CmdBuy. What is free does not get here
+    method.insert(285, assemble(WITH_RESOURCES, names))
+    method.insert(248, assemble(WITH_CASH, names))
+    abc = method.save(8)
+    method = Method(abc, 6571, 44) # CmdBuyStoredItemCash, in the collection of units
+    method.insert(29, assemble(FROM_COLLECTION, names))
+    abc = method.save(8)
+    method = Method(abc, 694, 776) # GuiManager.setMenu, when a tab of the store is opened
+    code = SHOW_PURCHASE
+    for i, name in enumerate(("COSTS", "TEXT", "TAB")):
+        code = re.sub(rf"\b(load|store) {name}\b", rf"\1 {method.locals + i}", code)
+    method.insert(22, assemble(code, names))
+    method.locals += 3
+    abc = method.save(8)
+    method = Method(abc, 3431, 723) # RecuadroInfo.initBasicButtons
+    method.insert(232, assemble(MOVE_BUTTON, names))
+    return method.save(4)
+
+# The thumbnails are twice as big as the original ones (see make_hd_sprites.py), shown at half the scale
+DOUBLE = "byte 2\nmultiply"
+HALF_SCALE = """
+    store THUMB
+    load THUMB
+    byte 1
+    byte 2
+    divide
+    set scaleX
+    load THUMB
+    byte 1
+    byte 2
+    divide
+    set scaleY
+    load THUMB
+    true
+    set smoothing
+    load THUMB
+"""
+# Whatever the size of the file is, for the thumbnails that have only the original one
+DRAW_THUMB = """
+    class Matrix
+    short 180
+    load 4
+    get width
+    divide
+    byte 0
+    byte 0
+    short 180
+    load 4
+    get height
+    divide
+    new Matrix 4
+    call draw 2
+"""
+
+def patch_thumbs(abc, names):
+    method = Method(abc, 2956, 272) # ThumbManager.getThumb
+    half = assemble(HALF_SCALE.replace("THUMB", str(method.locals)), names)
+    method.locals += 1
+    for at, code in ((271, half), (252, half), (232, half), (171, assemble(DOUBLE, names)), (167, assemble(DOUBLE, names)),
+                     (135, assemble("string hd\nadd", names))):
+        method.insert(at, code)
+    abc = method.save(8)
+    method = Method(abc, 2958, 146) # ThumbManager.thumbLoaded
+    method.skip(126, 130)
+    method.insert(126, assemble(DRAW_THUMB, names))
+    abc = method.save(9)
+    method = Method(abc, 4009, 1346) # PopupQuestsMap.setElements. The only one that gives them a scale, and not a size
+    method.insert(203, assemble("byte 2\ndivide", names))
+    return method.save()
+
+def patch_store(abc, names):
+    method = Method(abc, 2937, 1304) # ItemButtonLarge.setItem
+    method.insert(782, assemble(FIT_PRICE, names))
+    method.insert(757, assemble(SECOND_PRICE, names))
+    method.insert(733, assemble(REMOVE_SECOND_PRICE, names))
+    method.insert(527, assemble(REMOVE_INFO, names))
+    abc = method.save(4)
+    method = Method(abc, 2933, 99) # ItemButtonLarge.mouseOver
+    method.insert(2, assemble(UNIT_INFO, names))
+    abc = method.save(5)
+    method = Method(abc, 3793, 826) # BuildingWindow.<init>
+    method.insert(723, assemble(ADD_UNITS, names))
+    return method.save()
+
 def patch_abc(abc):
     abc, names = add_constants(abc)
+    abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
     abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_speed(patch_attack(patch_zoom(abc)))))), names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it

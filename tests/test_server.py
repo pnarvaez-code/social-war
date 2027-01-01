@@ -485,7 +485,7 @@ class ServerTest(unittest.TestCase):
             self.skipTest(str(e))
         client = server.app.test_client()
         files = sorted(f for f in os.listdir("assets_hd/sprites") if f.endswith(".swf"))
-        self.assertGreater(len(files), 200)
+        self.assertGreater(len(files), 600)
         for name in files[::25]:
             hd, light = client.get("/static/socialwars/sprites/" + name).data, client.get(f"/static/socialwars/sprites/{name}?light").data
             self.assertLessEqual(hd[3], 9) # Later versions of Flash are slow

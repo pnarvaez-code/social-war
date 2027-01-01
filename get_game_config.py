@@ -119,6 +119,21 @@ def sell_all_units():
     tabs = __game_config["categories"][ARMY]["sub"]
     tabs += [{"id": tab, "name": name, "parent": int(ARMY)} for tab, name in STORE_TABS.items() if tab not in [t["id"] for t in tabs]]
 
+NO_LIMIT = 9999 # Fits where the game writes it
+
+def remove_limits():
+    """As many turrets, walls, deposits and characters as the player can pay. The original allowed some per level, and
+    characters according to the houses. Only the buildings that there is one of, like the Parliament, stay so."""
+    values = __game_config["globals"]
+    values["INITIAL_PER_LEVEL_TOWER"] = values["INITIAL_LIMIT_PER_WALL"] = NO_LIMIT
+    values["LIMIT_PER_LEVEL_TOWER"] = values["LIMIT_PER_LEVEL_WALL"] = 0
+    values["START_MAX_POPULATION"] = values["MAX_POPULATION_CAP"] = NO_LIMIT
+    # From which level there can be one more deposit of each resource
+    values["DEPOT_LIMITS"] = json.dumps({resource: [1] * 999 for resource in "gows"})
+    for item in __game_config["items"]:
+        if item["type"] == "u":
+            item["building_limit_same_id"] = "-1"
+
 print (" [+] Applying config patches...")
 patch_game_config()
 
@@ -130,6 +145,7 @@ remove_duplicate_items()
 
 print (" [+] Putting all the characters in the store...")
 sell_all_units()
+remove_limits()
 
 def get_game_config() -> dict:
     make_dynamic(__game_config)

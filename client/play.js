@@ -111,13 +111,14 @@
 
     /* ---------- Network: know when the game has saved ---------- */
 
+    const SPRITES = "v=2"; // Changes when the server prepares them in another way (effects.py)
     let saving = 0;
     const realFetch = window.fetch;
     window.fetch = async (resource, options) => {
         const url = typeof resource === "string" ? resource : resource.url ?? String(resource);
-        if (LIGHT && url.includes("/sprites/")) {
-            const light = url + (url.includes("?") ? "&" : "?") + "light";
-            return realFetch(typeof resource === "string" ? light : new Request(light, resource), options);
+        if (url.includes("/sprites/")) {
+            const wanted = url + (url.includes("?") ? "&" : "?") + SPRITES + (LIGHT ? "&light" : "");
+            return realFetch(typeof resource === "string" ? wanted : new Request(wanted, resource), options);
         }
         if (!url.includes("/command.php")) return realFetch(resource, options);
         saving++;

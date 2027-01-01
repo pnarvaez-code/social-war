@@ -122,6 +122,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(save["playerInfo"]["cash"], 76)
         self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"] or {})
 
+    def test_pay_to_attack_again(self):
+        client, userid = self.signup("Warlord")
+        save = sessions.session(userid)
+        save["playerInfo"]["cash"] = 100
+        before = save["privateState"]["tsAttacksReset"]
+        self.send_command(client, userid, [0, "set_quest_var", ["skip_wait", '["attacks",36]'], [0, 0, 0, 0, 0, 0, -36, 0]])
+        self.assertEqual(save["playerInfo"]["cash"], 64)
+        self.assertGreater(save["privateState"]["tsAttacksReset"], before)
+        self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"] or {})
+
     def test_last_purchase(self):
         client, userid = self.signup("Shopper")
         save = sessions.session(userid)
@@ -150,6 +160,12 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(unit["min_level"], "0", unit["name"])
             self.assertIn(unit["subcategory2_id"], tabs, unit["name"])
             self.assertTrue(json.loads(unit["costs"]), unit["name"])
+
+    def test_no_limits(self):
+        config = json.loads(server.get_game_config_json())
+        for name in ("INITIAL_PER_LEVEL_TOWER", "INITIAL_LIMIT_PER_WALL", "START_MAX_POPULATION", "MAX_POPULATION_CAP"):
+            self.assertEqual(config["globals"][name], 9999)
+        self.assertEqual({i["building_limit_same_id"] for i in config["items"] if i["type"] == "u"}, {"-1"})
 
     def test_game_urls_follow_the_address_bar(self):
         client, _ = self.signup("Urls")
@@ -353,7 +369,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(island()), 8)
 
     def test_fast_animations(self):
-        # Flash 9 at most, and nothing else changes
+        # Flash 9 at most, units and buildings without the slow effects, and nothing else changes
+        import effects
         client = server.app.test_client()
         for folder in ("sprites", "fx"):
             names = sorted(n for n in os.listdir(os.path.join("assets", folder)) if n.endswith(".swf"))
@@ -365,7 +382,8 @@ class ServerTest(unittest.TestCase):
                 response = client.get(url, headers=PROXY)
                 data = response.get_data()
                 self.assertEqual(data[3], min(9, original[3]), name)
-                self.assertEqual(data[:3] + data[4:], original[:3] + original[4:], name)
+                expected = effects.simplify(original) if folder == "sprites" else original
+                self.assertEqual(data[:3] + data[4:], expected[:3] + expected[4:], name)
                 again = client.get(url, headers={**PROXY, "If-None-Match": response.headers["ETag"]})
                 self.assertEqual(again.status_code, 304)
             self.assertEqual(client.get(f"/static/socialwars/{folder}/nothing.swf", headers=PROXY).status_code, 404)
@@ -393,7 +411,7 @@ class ServerTest(unittest.TestCase):
         self.addCleanup(os.remove, google.CONFIG_FILE)
         other = server.app.test_client()
         page = other.get("/", headers=PROXY).get_data(as_text=True)
-        self.assertIn('action="/google/recover"', page)
+        self.assertIn('action="/google/recover"', server.app.test_client().get("/forgot", headers=PROXY).get_data(as_text=True))
         self.assertNotIn("s3cret", page)
 
         # Not linked yet
@@ -427,6 +445,164 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(client.get("/play.html", headers=PROXY).status_code, 302) # Out, with the previous one
         accounts.set_password("Olvidadiza", "secret4", userid)
         self.assertEqual(accounts.by_google("ana")["userid"], userid)
+
+    def mailbox(self):
+        "Gmail is not used: keeps the messages"
+        import mail, recovery
+        for throttle in (server.mail_throttle, server.link_throttle, recovery.address_throttle, recovery.day_throttle):
+            throttle.log.clear()
+        mail.configure({"address": "game@gmail.com", "password": "a" * 16, "url": "https://right.example"})
+        self.addCleanup(os.remove, mail.CONFIG_FILE)
+        sent = []
+        real = mail.send
+        mail.send = lambda settings, to, subject, text, html=None: sent.append((to, text))
+        self.addCleanup(setattr, mail, "send", real)
+        def messages():
+            recovery._mailman.submit(int).result()
+            found = sent[:]
+            sent.clear()
+            return found
+        return messages
+
+    def link(self, messages):
+        [(to, text)] = messages
+        url = re.search(r"https?://\S+", text)[0]
+        self.assertTrue(url.startswith("https://right.example/"), url)
+        return to, url.removeprefix("https://right.example")
+
+    def token(self, path):
+        return path.split("token=")[1]
+
+    def with_email(self, name, email, messages):
+        client, userid = self.signup(name)
+        client.post("/email", data={"email": email, "password": "secret1"}, headers=PROXY)
+        to, path = self.link(messages())
+        self.assertEqual(to, email.lower())
+        self.assertNotIn("email", accounts.by_userid(userid)) # Until it is confirmed
+        self.assertEqual(server.app.test_client().get(path, headers=PROXY).status_code, 200)
+        self.assertNotIn("email", accounts.by_userid(userid))
+        server.app.test_client().post("/confirm", data={"token": self.token(path)}, headers=PROXY)
+        self.assertEqual(accounts.by_userid(userid)["email"], email.lower())
+        return client, userid
+
+    def test_recover_by_mail(self):
+        messages = self.mailbox()
+        client, userid = self.with_email("Cartera", "Cartera@Example.com", messages)
+        before = accounts.by_userid(userid)
+        guest = server.app.test_client()
+        self.assertIn('href="/forgot"', guest.get("/", headers=PROXY).get_data(as_text=True))
+        # The same answer for everybody
+        answers = []
+        for email in ("cartera@example.com", "nobody@example.com", "not an address"):
+            page = server.app.test_client()
+            response = page.post("/forgot", data={"email": email}, headers={**PROXY, "X-Forwarded-Host": "evil.example"})
+            answers.append((response.status_code, response.headers["Location"], page.get("/forgot", headers=PROXY).get_data()))
+        self.assertEqual(len(set(answers)), 1)
+        _, path = self.link(messages())
+        token = self.token(path)
+        import recovery
+        with open(recovery.LINKS_FILE) as f:
+            self.assertNotIn(token, f.read())
+        # Opening it twice does not spend it, nor a password that is too short
+        for _ in range(2):
+            response = guest.get(path, headers=PROXY)
+            self.assertEqual((response.status_code, response.headers["Referrer-Policy"]), (200, "no-referrer"))
+        self.assertEqual(guest.post("/reset", data={"token": token, "password": "123"}, headers=PROXY).status_code, 400)
+        self.assertEqual(guest.post("/reset", data={"token": token, "password": "nueva123"}, headers=PROXY).headers["Location"], "/")
+        self.assertIsNone(accounts.login("Cartera", "secret1"))
+        after = accounts.login("Cartera", "nueva123")
+        self.assertEqual({**before, "password": ""}, {**after, "password": ""})
+        # The session that was open goes out, and the link does not work again
+        self.assertEqual(client.get("/play.html", headers=PROXY).headers["Location"], "/")
+        self.assertEqual(client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).status_code, 403)
+        self.assertEqual(guest.get(path, headers=PROXY).status_code, 410)
+        self.assertEqual(guest.post("/reset", data={"token": token, "password": "otra1234"}, headers=PROXY).status_code, 410)
+        self.assertIsNotNone(accounts.login("Cartera", "nueva123"))
+
+    def test_mail_links_expire(self):
+        import recovery
+        messages = self.mailbox()
+        _, userid = self.with_email("Tardona", "tardona@example.com", messages)
+        account = accounts.by_userid(userid)
+        token = recovery.issue(recovery.RESET, account, account["email"])
+        other = recovery.issue(recovery.RESET, account, account["email"])
+        self.assertIsNone(recovery.look(recovery.CONFIRM, token)) # Each one is for its own thing
+        now = recovery.time.time()
+        self.addCleanup(setattr, recovery, "time", recovery.time)
+        recovery.time = type("Clock", (), {"time": staticmethod(lambda: now + 3590)})
+        self.assertIsNotNone(recovery.look(recovery.RESET, token))
+        recovery.time = type("Clock", (), {"time": staticmethod(lambda: now + 3601)})
+        self.assertIsNone(recovery.reset(token, "nueva123"))
+        recovery.time = type("Clock", (), {"time": staticmethod(lambda: now)})
+        self.assertIsNotNone(recovery.reset(token, "nueva123"))
+        self.assertIsNone(recovery.reset(other, "nueva456")) # The others that were sent die with the password
+
+    def test_mail_never_for_administrators(self):
+        import recovery
+        messages = self.mailbox()
+        client, userid = self.with_email("Mandamas", "mandamas@example.com", messages)
+        account = accounts.by_userid(userid)
+        token = recovery.issue(recovery.RESET, account, account["email"])
+        accounts.change("Mandamas", admin=True)
+        server.app.test_client().post("/forgot", data={"email": "mandamas@example.com"}, headers=PROXY)
+        self.assertEqual(messages(), [])
+        self.assertIsNone(recovery.reset(token, "nueva123"))
+
+    def test_mail_address_of_another(self):
+        messages = self.mailbox()
+        _, userid = self.with_email("Primera", "una@example.com", messages)
+        client, other = self.signup("Segunda")
+        self.assertEqual(client.post("/email", data={"email": "una@example.com", "password": "wrong!"}, headers=PROXY).status_code, 401)
+        self.assertEqual(messages(), [])
+        client.post("/email", data={"email": "una@example.com", "password": "secret1"}, headers=PROXY)
+        _, path = self.link(messages())
+        client.post("/confirm", data={"token": self.token(path)}, headers=PROXY)
+        self.assertNotIn("email", accounts.by_userid(other))
+        self.assertEqual(accounts.by_email("una@example.com")["userid"], userid)
+
+    def test_mail_limits(self):
+        messages = self.mailbox()
+        self.with_email("Insistente", "insistente@example.com", messages)
+        server.mail_throttle.log.clear()
+        codes = [server.app.test_client().post("/forgot", data={"email": "insistente@example.com"}, headers=PROXY).status_code for _ in range(6)]
+        self.assertEqual(codes, [302] * 5 + [429])
+        self.assertEqual(len(messages()), 2) # 3 each hour, with the one to confirm
+
+    def test_mail_at_signup(self):
+        messages = self.mailbox()
+        client = server.app.test_client()
+        data = {"name": "Conemail", "password": "secret1", "email": "nope"}
+        self.assertEqual(client.post("/new.html", data=data, headers=PROXY).status_code, 400)
+        self.assertEqual(client.post("/new.html", data={**data, "email": "a@example.com\r\nBcc: b@example.com"}, headers=PROXY).status_code, 400)
+        self.assertEqual(client.post("/new.html", data={**data, "email": "con@example.com"}, headers=PROXY).headers["Location"], "/play.html")
+        self.assertEqual(self.link(messages())[0], "con@example.com")
+
+    def test_without_mail(self):
+        client, _ = self.signup("Sincorreo")
+        self.assertEqual(client.get("/email", headers=PROXY).headers["Location"], "/")
+        page = server.app.test_client().get("/forgot", headers=PROXY)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('name="email"', page.get_data(as_text=True))
+
+    def test_backup_of_accounts(self):
+        self.signup("Guardada")
+        with open(accounts.backup()) as copy:
+            self.assertEqual(json.load(copy), accounts.all_accounts())
+
+    def test_lighter_animations(self):
+        import effects
+        from bundle import ASSETS_DIR
+        folder = os.path.join(ASSETS_DIR, "sprites")
+        changed = 0
+        for name in sorted(n for n in os.listdir(folder) if n.endswith(".swf"))[::60]:
+            path = os.path.join(folder, name)
+            new = effects.simplified_file(path, os.path.getmtime(path))
+            data = zlib.decompress(new[8:]) if new[:1] == b"C" else new[8:]
+            self.assertEqual(int.from_bytes(new[4:8], "little"), len(data) + 8, name)
+            self.assertEqual(effects.simplify(new)[8:], new[8:], name) # There is nothing left to take away
+            with open(path, "rb") as f:
+                changed += f.read()[8:] != new[8:]
+        self.assertGreater(changed, 0)
 
     def test_login_throttle(self):
         client = server.app.test_client()

@@ -15,6 +15,8 @@ Builds the game client used by the page (assets_hd/flash/) from the original one
 
  - The store has all the characters, with all that they cost, and the last purchase (see patch_store and SHOW_PURCHASE).
 
+ - More attacks for some cash, when there are none left (see OFFER_ATTACKS).
+
  - A button to move the buildings (see MOVE_BUTTON).
 
  - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
@@ -210,6 +212,9 @@ NAMES = {
     "extendedPortrait": 111, "btPutInStorage": 2339, "eElement": 214, "IsoBuilding": 52, "MouseEvent": 23,
     "graphics": 376, "clear": 2364, "beginFill": 1525, "endFill": 1812, "limitedOfferPill": 4108, "lblLimitedOffer": 21115,
     "'LimitedOffer": 16379, "seleccionar": 21172, "transform": 1019, "colorTransform": 1134, "ColorTransform": 233,
+    "secondsToNextAttack": 3584, "numAttacks": 754, "ATTACKS_MAX": 4301, "iAttacksRealitzats": 11127, "Iso": 41, "bAllowAdminPanel": 1395,
+    "canPerformAction": 12367, "launchAttack": 15922, "refreshNumAttacks": 10000, "current_player": 1023, "user_id": 1608,
+    "friend": 2582, "attackFriend": 15115, "onGeneralMapLoaded": 15092, "'fbid": 2035, "'attacks": 6345, "max": 282,
     "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
 }
 
@@ -225,6 +230,8 @@ NEW_TEXTS = {
     "'hd": "hd/",
     "'skip_wait": "skip_wait",
     "'pay_or_wait": "You can play this mission once per #0# hours.<br/>Please wait #1#:#2#:#3#.<br/>Play it now for #4# cash?",
+    "'attacks_or_wait": "You have no more attacks left.<br/>Please wait #0#:#1#:#2#.<br/>Get #3# more attacks now for #4# cash?",
+    "'more_attacks": "You have no more attacks left.<br/>Get #0# more attacks now for #1# cash?",
     "'QUEST_SPEEDUP_PRICING": "QUEST_SPEEDUP_PRICING",
     "'drawRoundRect": "drawRoundRect",
 }
@@ -811,6 +818,150 @@ def patch_missions(abc, names):
     method.insert(37, assemble(CHARGE, names))
     return method.save(4)
 
+# When there are no attacks left the game only told how long to wait. Now it also offers all of them again for some
+# cash, with the same prices as the missions. The page is asked before, so that nobody pays for an attack that is not
+# possible. In the island of the world "yes" goes to launchAttack, which never gets there without attacks otherwise,
+# and in the bar of friends to onGeneralMapLoaded, that only the tutorial used
+ATTACKS_PRICE = PRICE.replace("    load TIME\n", """
+    find Math
+    byte 1
+    find Base
+    get Main
+    get secondsToNextAttack
+    callvalue max 2
+""")
+OFFER_ATTACKS = """
+    find ExternalInterface
+    string attackFriend
+    VICTIM
+    callvalue callFunction 2
+    store REASON
+    load REASON
+    iffalse possible
+    find Base
+    get PopUp
+    find PopupAlert
+    load REASON
+    callvalue getParams 1
+    call openPopup 1
+    STOP
+  possible:
+    find Base
+    get PopUp
+    find PopupConfirm
+    find Language
+    TEXT
+    callvalue getLiteral 2
+    this
+    get YES
+    null
+    callvalue getParams 3
+    call openPopup 1
+    STOP
+"""
+OFFER_IN_THE_WORLD = (OFFER_ATTACKS
+    .replace("VICTIM", "this\nget current_player\nget user_id").replace("YES", "launchAttack").replace("STOP", "false\nreturnvalue")
+    .replace("TEXT", "string attacks_or_wait\nload 6\nload 7\nload 8\nfind Config\nget ATTACKS_MAX" + ATTACKS_PRICE + "array 5"))
+OFFER_TO_A_FRIEND = """
+    byte 0
+    find Base
+    get Main
+    get numAttacks
+    if_not_less none
+    null
+    iffalse over
+  none:
+    find Base
+    get Main
+    get bAllowAdminPanel
+    iftrue over
+""" + (OFFER_ATTACKS
+    .replace("VICTIM", "this\nget friend\nstring fbid\nget [index]").replace("YES", "onGeneralMapLoaded").replace("STOP", "return")
+    .replace("TEXT", "string more_attacks\nfind Config\nget ATTACKS_MAX" + ATTACKS_PRICE + "array 2"))
+PAY_THE_ATTACKS = """
+    byte 0
+    find Base
+    get Main
+    get numAttacks
+    if_not_less none
+    null
+    iffalse over
+  none:
+    find Base
+    get Main
+    get bAllowAdminPanel
+    iftrue over
+""" + ATTACKS_PRICE + """
+    store PRICE
+    find Base
+    get Player
+    load PRICE
+    find Constants
+    get COST_CASH
+    callvalue canAfford 2
+    iftrue rich
+    find Base
+    get PopUp
+    load PRICE
+    find Constants
+    get COST_CASH
+    call moneyConfirm 2
+    return
+  rich:
+    find Base
+    get Commands
+    class CmdSetQuestVar
+    string skip_wait
+    string attacks
+    load PRICE
+    array 2
+    new CmdSetQuestVar 2
+    call queueCommand 1
+    find Base
+    get Iso
+    byte 0
+    set iAttacksRealitzats
+    find Base
+    get Main
+    byte 0
+    set secondsToNextAttack
+    find Base
+    get Main
+    find Config
+    get ATTACKS_MAX
+    set numAttacks
+"""
+# The rest of what the game checks before an attack, which comes after the attacks left
+IN_THE_WORLD = """
+    this
+    call refreshNumAttacks 0
+    this
+    true
+    callvalue canPerformAction 1
+    iftrue over
+    return
+"""
+TO_A_FRIEND = """
+    this
+    null
+    call attackFriend 1
+    return
+"""
+
+def patch_attacks_left(abc, names):
+    for number, length, at, code in (
+        (3985, 664, 338, OFFER_IN_THE_WORLD),            # ExplorationsManager.canPerformAction
+        (3987, 98, 2, PAY_THE_ATTACKS + IN_THE_WORLD),   # ExplorationsManager.launchAttack
+        (10987, 170, 107, OFFER_TO_A_FRIEND),            # PopupVisit.attackFriend
+        (10989, 38, 2, PAY_THE_ATTACKS + TO_A_FRIEND),   # PopupVisit.onGeneralMapLoaded
+    ):
+        method = Method(abc, number, length)
+        code = re.sub(r"\b(load|store) (REASON|PRICE)\b", rf"\1 {method.locals}", code)
+        method.insert(at, assemble(code, names))
+        method.locals += 1
+        abc = method.save(16)
+    return abc
+
 # The characters, which are a category apart, go to the store with the buildings of the army. This is done to
 # the list of a category, when the window of the store makes it
 ADD_UNITS = """
@@ -1305,6 +1456,7 @@ def patch_abc(abc):
     abc, names = add_constants(abc)
     abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
     abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_speed(patch_attack(patch_zoom(abc)))))), names)
+    abc = patch_attacks_left(abc, names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it
     abc = replace_once(abc, b"\x11collectibles3.png", b"\x13collectibles3.png?2")

@@ -90,7 +90,7 @@ def set_password(name: str, password: str, userid: str):
         accounts[name.casefold()] = {"name": name, "password": generate_password_hash(password), "userid": userid}
         for account in before.values():
             if account["userid"] == userid:
-                accounts[name.casefold()].update({key: account[key] for key in ("admin", "google") if key in account})
+                accounts[name.casefold()].update({key: account[key] for key in ("admin", "google", "email") if key in account})
         _store(accounts)
 
 def set_admin(name: str, password: str):
@@ -118,6 +118,21 @@ def by_userid(userid: str) -> dict:
 
 def by_google(who: str) -> dict:
     return next((a for a in all_accounts().values() if who and a.get("google") == who), None)
+
+def by_email(email: str) -> dict:
+    return next((a for a in all_accounts().values() if email and a.get("email") == email), None)
+
+def backup() -> str:
+    "Copies the accounts as they are now, before changing them by hand. Returns where, or None if there are none"
+    with lock:
+        if not os.path.exists(ACCOUNTS_FILE):
+            return None
+        folder = os.path.join(DATA_DIR, "backups")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, time.strftime("accounts-%Y%m%d-%H%M%S.json"))
+        with open(ACCOUNTS_FILE, encoding="utf-8") as original, private_open(path) as copy:
+            copy.write(original.read())
+        return path
 
 def link_google(name: str, who: str) -> bool:
     "Each Google account is of one player only"

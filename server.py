@@ -47,11 +47,14 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import safe_join
 import accounts
 import battles
+import effects
 import google
 import grants
 from command import command
 from engine import timestamp_now
 import languages
+import mail
+import recovery
 from texts import get_language, get_texts
 from version import version_name
 from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, STUB_DIR, TEMPLATES_DIR
@@ -102,6 +105,8 @@ print (" [+] Configuring server routes...")
 # HELPERS #
 ###########
 
+mail_throttle = accounts.Throttle(attempts=5, seconds=60 * 15)
+link_throttle = accounts.Throttle(attempts=20, seconds=60 * 5)
 google_throttle = accounts.Throttle(attempts=20, seconds=60 * 5)
 login_throttle = accounts.Throttle(attempts=10, seconds=60 * 5)
 signup_throttle = accounts.Throttle(attempts=5, seconds=60 * 60)
@@ -118,10 +123,12 @@ def current_player() -> str:
     USERID = session.get("USERID")
     if USERID not in all_saves_userid():
         return None
-    if "STAMP" in session: # Whoever was inside with a previous password goes out
-        account = accounts.by_userid(USERID)
-        if account and accounts.stamp(account) != session["STAMP"]:
-            return None
+    # Whoever was inside with a previous password goes out
+    if "ADMIN" in session:
+        return USERID if current_admin() else None
+    account = accounts.by_userid(USERID)
+    if account and accounts.stamp(account) != session.get("STAMP"):
+        return None
     return USERID
 
 def current_account() -> dict:
@@ -171,18 +178,19 @@ def enter(USERID: str):
     print("[LOGIN] USERID:", USERID)
     return redirect("/play.html")
 
-def login_page(error: str = None, status: int = 200):
+def login_page(error: str = None, status: int = 200, **values):
     # An administrator always needs the password
     local = is_local() and request.path != "/admin"
     USERID = current_player()
+    values.setdefault("recovering", recovering() if request.path == "/recover" else None)
     return render_template("login.html",
         t=get_texts(request), error=error, local=local, admin=current_admin(),
         saves_info=all_saves_info() if local else [],
         player=save_info(USERID) if USERID else None,
         google=google.config() is not None, account=current_account(), notice=session.pop("NOTICE", None),
-        recovering=recovering() if request.path == "/recover" else None,
+        mail=mail.config() is not None, email=request.form.get("email", ""),
         name=request.form.get("name", ""), signup=request.path == "/new.html",
-        limits=accounts, version=version_name), status
+        limits=accounts, version=version_name, **values), status
 
 @functools.lru_cache(maxsize=8)
 def gzipped_file(path: str, mtime: float) -> bytes:
@@ -258,6 +266,9 @@ def new():
     if is_local() and not password:
         return enter(new_village(name[:accounts.NAME_MAX]))
     error = accounts.check_new(name, password)
+    email = request.form.get("email", "").strip() if mail.config() else ""
+    if not error and email and not recovery.clean_email(email):
+        error = "error_email"
     if error:
         return login_page(error, 400)
     if not signup_throttle.allow(request.remote_addr):
@@ -266,12 +277,14 @@ def new():
     if USERID is None:
         return login_page("error_taken", 409)
     response = enter(USERID)
+    if email:
+        recovery.ask_confirm(accounts.by_userid(USERID), email, get_language(request))
     return ask_google("link") if request.form.get("google") and google.config() else response
 
 @app.route("/language/<language>")
 def choose_language(language):
     page = request.args.get("next")
-    response = redirect(page if page in ("/", "/new.html") else "/")
+    response = redirect(page if page in ("/", "/new.html", "/forgot", "/email") else "/")
     if language in languages.LANGUAGES:
         response.set_cookie("language", language, max_age=60 * 60 * 24 * 365, samesite="Lax")
     return response
@@ -287,9 +300,9 @@ def google_return_url() -> str:
     "Google only accepts the addresses that the owner of the server wrote there"
     return (PUBLIC_URL or request.host_url.rstrip("/")) + "/google/return"
 
-def notice(text: str):
+def notice(text: str, page: str = "/"):
     session["NOTICE"] = text
-    return redirect("/")
+    return redirect(page)
 
 def ask_google(purpose: str):
     url, kept = google.begin(google_return_url(), get_language(request))
@@ -353,6 +366,76 @@ def recover():
     print("[GOOGLE] New password for:", account["name"])
     account = accounts.all_accounts()[account["name"].casefold()]
     return enter_admin(account) if account.get("admin") else enter(account["userid"])
+
+## MAIL
+
+@app.route("/forgot", methods=['GET', 'POST'])
+def forgot():
+    "Asks for a link to choose another password. The answer is always the same, so nobody learns who plays here"
+    if request.method == "GET" or not mail.config():
+        return login_page(forgot=True)
+    if not mail_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429, forgot=True)
+    recovery.ask_reset(request.form.get("email", ""), get_language(request))
+    return notice("forgot_sent", "/forgot")
+
+@app.route("/reset", methods=['GET', 'POST'])
+def reset():
+    "The link of the mail. Only the form spends it"
+    if not link_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429, forgot=True)
+    token = request.values.get("token", "")
+    account = recovery.look(recovery.RESET, token)
+    if account is None:
+        return login_page("link_invalid", 410, forgot=True)
+    if request.method == "GET":
+        return private_link(login_page(recovering=account, token=token))
+    password = request.form.get("password", "")
+    if accounts.check_new(account["name"], password):
+        return private_link(login_page("error_password", 400, recovering=account, token=token))
+    if recovery.reset(token, password) is None: # It was used meanwhile
+        return login_page("link_invalid", 410, forgot=True)
+    print("[MAIL] New password for:", account["name"])
+    session.clear()
+    return notice("reset_done")
+
+@app.route("/confirm", methods=['GET', 'POST'])
+def confirm():
+    "The link of the mail that proves that the address is theirs"
+    if not link_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429)
+    token = request.values.get("token", "")
+    account = recovery.look(recovery.CONFIRM, token)
+    if account is None:
+        return notice("link_invalid")
+    if request.method == "GET":
+        return private_link(login_page(confirming=account, token=token))
+    return notice(recovery.confirm(token))
+
+def private_link(page):
+    "The address of the page has a secret, so it is not told to any other"
+    response = app.make_response(page)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+@app.route("/email", methods=['GET', 'POST'])
+def email():
+    "The address to recover the password, for who is already inside. It asks for the password, to not trust an open session"
+    account = current_account()
+    if account is None or account.get("admin") or not mail.config():
+        return redirect("/")
+    if request.method == "GET":
+        return login_page(choosing_email=True)
+    if not login_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429, choosing_email=True)
+    if not recovery.clean_email(request.form.get("email")):
+        return login_page("error_email", 400, choosing_email=True)
+    if not accounts.login(account["name"], request.form.get("password", "")):
+        return login_page("admin_wrong_password", 401, choosing_email=True)
+    if not mail_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429, choosing_email=True)
+    recovery.ask_confirm(account, request.form["email"], get_language(request))
+    return notice("email_sent", "/email")
 
 ## ADMINISTRATION
 
@@ -459,7 +542,7 @@ def play():
         },
         "texts": {key: text for key, text in t.items() if key.startswith("js_")},
     }
-    return render_template("play.html", t=t, google=google.config() is not None and current_account(), save_info=save_info(USERID), game=game, version=version_name)
+    return render_template("play.html", t=t, google=google.config() is not None and current_account(), mail=mail.config() and accounts.by_userid(USERID), save_info=save_info(USERID), game=game, version=version_name)
 
 @app.route("/health")
 def health():
@@ -510,13 +593,17 @@ def manifest():
 ## GAME STATIC
 
 def fast_animation(directory, path):
-    """A file of units, buildings or effects, saying that it is for Flash 9. With later versions each change of
-    frame costs several milliseconds (see CONSTRUCT_CHILDREN in tools/patch_client.py)"""
+    """A file of units, buildings or effects, without the glows that slow down the battles (see effects.py) and saying
+    that it is for Flash 9. With later versions each change of frame costs several milliseconds (see
+    CONSTRUCT_CHILDREN in tools/patch_client.py)"""
     file = safe_join(directory, path)
     if not file or not os.path.isfile(file):
         abort(404)
-    with open(file, "rb") as f:
-        data = bytearray(f.read())
+    if path.startswith("sprites/"): # The shots, in fx/, are small and need their glow
+        data = bytearray(effects.simplified_file(file, os.path.getmtime(file)))
+    else:
+        with open(file, "rb") as f:
+            data = bytearray(f.read())
     if data[3] > 9: # Signature (3 bytes), version, size (4), and the rest compressed
         data[3] = 9
     response = Response(bytes(data), mimetype="application/x-shockwave-flash")

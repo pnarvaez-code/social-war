@@ -26,6 +26,16 @@ die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || die "Run it as your normal user, not as root (it uses sudo when needed)."
 [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "Not a domain: $DOMAIN"
 
+# What matters, as it is now, before changing anything. The game may be writing, which tar says with a 1
+if [ -d saves ] || [ -d data ]; then
+    say "Copy of the empires and the accounts"
+    mkdir -p "$HOME/social-war-backups"
+    chmod 700 "$HOME/social-war-backups"
+    copy="$HOME/social-war-backups/$(date +%Y%m%d-%H%M%S).tar.gz"
+    (umask 077; tar czf "$copy" $(ls -d saves data 2>/dev/null)) || [ $? -eq 1 ] || die "The copy could not be made. Nothing was changed."
+    echo "$copy"
+fi
+
 say "Python packages"
 if ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
     command -v apt-get >/dev/null || die "Python 3 with venv is needed."

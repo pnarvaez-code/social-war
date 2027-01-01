@@ -103,6 +103,10 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
         if key == "skip_wait":
             # Paid (see resources_changed) to play again a mission that had to wait. See PAY_THE_WAIT in tools/patch_client.py
             quest_id = str(json.loads(value)[0])
+            if quest_id == "attacks": # To attack other players, see PAY_THE_ATTACKS. The game counts those after this moment
+                save["privateState"]["tsAttacksReset"] = timestamp_now() - 1
+                print("Paid to attack again without waiting")
+                return
             map["questTimes"].pop(quest_id, None)
             print(f"Paid to play mission {quest_id} without waiting")
             return

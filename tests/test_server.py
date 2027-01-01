@@ -120,6 +120,35 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(save["playerInfo"]["cash"], 76)
         self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"] or {})
 
+    def test_last_purchase(self):
+        client, userid = self.signup("Shopper")
+        save = sessions.session(userid)
+        self.send_command(client, userid, [0, "buy", [999, 1008, 50, 50, 1, 0, 0, "u", {"s": 150, "g": 75, "c": 0}], [0] * 8])
+        purchase = {"id": 1008, "costs": {"g": 75, "s": 150}}
+        self.assertEqual(save["privateState"]["last_purchase"], purchase)
+        self.send_command(client, userid, [0, "buy", [1000, 1, 52, 52, 1, 0, 0, "b"], [0] * 8]) # Free
+        info = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
+        self.assertEqual(info["privateState"]["last_purchase"], purchase)
+
+    def test_move(self):
+        client, userid = self.signup("Mover")
+        items = sessions.session(userid)["maps"][0]["items"]
+        self.send_command(client, userid, [0, "buy", [999, 1, 50, 50, 1, 0, 0, "b"], [0] * 8])
+        self.send_command(client, userid, [0, "move", [999, 60, 61, 0, "mouseUsed"], [0] * 8])
+        self.assertEqual(items["999"][:3], [1, 60, 61])
+
+    def test_all_characters_are_for_sale(self):
+        config = json.loads(server.get_game_config_json())
+        tabs = {str(tab["id"]) for tab in config["categories"]["3"]["sub"]}
+        units = [item for item in config["items"] if item["type"] == "u" and item["group_type"] != "WORKER"]
+        sold = [unit for unit in units if unit["in_store"] == "1"]
+        self.assertGreater(len(sold), 400)
+        self.assertLess(len(units) - len(sold), 5) # Those without pictures
+        for unit in sold:
+            self.assertEqual(unit["min_level"], "0", unit["name"])
+            self.assertIn(unit["subcategory2_id"], tabs, unit["name"])
+            self.assertTrue(json.loads(unit["costs"]), unit["name"])
+
     def test_game_urls_follow_the_address_bar(self):
         client, _ = self.signup("Urls")
         page = client.get("/play.html", headers=PROXY).get_data(as_text=True)

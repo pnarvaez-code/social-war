@@ -88,6 +88,11 @@ def bought_unit_add(save: dict, item: int):
     if item not in boughtUnits:
         boughtUnits.append(item)
 
+def last_purchase_set(save: dict, item: int, costs: dict):
+    "The game shows it in the store"
+    costs = {kind: int(costs[kind]) for kind in "cgwos" if costs.get(kind)}
+    save["privateState"]["last_purchase"] = {"id": item, "costs": costs}
+
 def unit_collection_complete(save: dict, collection: int):
     unitCollectionsCompleted = save["privateState"]["unitCollectionsCompleted"]
     if collection not in unitCollectionsCompleted:

@@ -4,7 +4,7 @@ import jsonpatch
 import time
 import datetime
 
-from bundle import MODS_DIR, CONFIG_DIR, CONFIG_PATCH_DIR
+from bundle import ASSETS_DIR, MODS_DIR, CONFIG_DIR, CONFIG_PATCH_DIR
 
 __game_config = json.load(open(os.path.join(CONFIG_DIR, "main.json"), 'r', encoding='utf-8'))
 
@@ -77,6 +77,47 @@ def modify_game_config():
                 else:
                     print(" * Mod ERROR: Could not find", mod)
 
+# The characters are in these tabs of the army in the store. The first three already have the buildings that
+# train some of them, and the others are new. First the names, because there are drones of every kind
+STORE_TABS = {31: "Soldiers", 32: "Vehicles", 33: "Aircrafts", 36: "Robots", 37: "Drones", 38: "Dragons"}
+ARMY, UNITS = "3", "7"
+
+def get_store_tab(unit):
+    name, group = unit["name"].lower(), unit["group_type"]
+    if "dragon" in name or "draggy" in name or group == "DRAGON":
+        return 38
+    if "drone" in name:
+        return 37
+    return {"ROBOT": 36, "LAND_VEHICLE": 32, "WATER_VEHICLE": 32, "AIR_VEHICLE": 33}.get(group, 31)
+
+def has_pictures(unit):
+    "A few characters were never found complete"
+    return all(any(os.path.exists(os.path.join(ASSETS_DIR, folder, picture + extension)) for picture in unit["img_name"].split(","))
+               for folder, extension in (("thumbs", ".jpg"), ("sprites", ".swf")))
+
+def sell_all_units():
+    """Every character can be bought in the store from the first level. In the original most are not for sale,
+    and the buildings that train the others wait for a level. The workers are still those of the houses."""
+    items = {item["id"]: item for item in __game_config["items"]}
+    units = [item for item in items.values() if item["type"] == "u" and item["group_type"] != "WORKER"]
+    sold = {unit["id"] for unit in units}
+    for item in items.values():
+        trains = item["trains_ids"] or ""
+        if item["id"] in sold or item["category_id"] == ARMY or sold.intersection(trains.strip("[]").replace('"', "").split(",")):
+            item["min_level"] = "0"
+
+    def price(unit): # Those that cost resources, and then those that cost cash
+        costs = json.loads(unit["costs"])
+        return "c" in costs, sum(costs.values()), int(unit["life"]) * int(unit["attack"]), int(unit["id"])
+    for position, unit in enumerate(sorted(filter(has_pictures, units), key=price)):
+        unit["in_store"] = "1"
+        unit["category_id"] = unit["subcategory_id"] = UNITS # Two animals were among the houses
+        unit["subcategory2_id"] = str(get_store_tab(unit))
+        unit["display_order"] = str(1000 + position) # After the buildings
+
+    tabs = __game_config["categories"][ARMY]["sub"]
+    tabs += [{"id": tab, "name": name, "parent": int(ARMY)} for tab, name in STORE_TABS.items() if tab not in [t["id"] for t in tabs]]
+
 print (" [+] Applying config patches...")
 patch_game_config()
 
@@ -85,6 +126,9 @@ modify_game_config()
 
 print (" [+] Cleaning config duplicates...")
 remove_duplicate_items()
+
+print (" [+] Putting all the characters in the store...")
+sell_all_units()
 
 def get_game_config() -> dict:
     make_dynamic(__game_config)

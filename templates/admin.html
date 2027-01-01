@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="{{ t.lang }}">
+<head>
+    <meta charset="utf-8">
+    <title>{{ t.admin_title }} · Social Wars</title>
+    <meta name="robots" content="noindex">
+    {% include "head.html" %}
+    <link rel="stylesheet" href="/client/login.css">
+    <link rel="stylesheet" href="/client/admin.css">
+</head>
+<body>
+    <main>
+        <div class="bar">
+            <h1>{{ t.admin_title }}</h1>
+            <form method="post" action="/admin/play"><button class="button" type="submit">{{ t.admin_play }}</button></form>
+            <form method="post" action="/logout"><button class="button" type="submit">{{ t.log_out }}</button></form>
+        </div>
+
+        <div class="panel">
+            {% if error %}<p class="error" role="alert">{{ t[error] }}</p>{% endif %}
+            {% if message %}
+            <p class="done" role="status">
+                {% if message.password %}{{ t.admin_password_done }}
+                {% else %}{{ t.admin_done }} <strong>{{ message.name }}</strong>:
+                {% for r in resources if r in message.amounts %}{{ t["r_" + r] }} {{ "{:+,}".format(message.amounts[r]) }}{{ "" if loop.last else " · " }}{% endfor %}{% endif %}
+            </p>
+            {% endif %}
+            {% if weak %}<p class="warning">{{ t.admin_weak }}</p>{% endif %}
+
+            <h2>{{ t.admin_players }} ({{ players|length }})</h2>
+            {% if players %}
+            <input id="search" type="search" placeholder="{{ t.admin_search }}" aria-label="{{ t.admin_search }}" autocomplete="off">
+            <p class="hint">{{ t.admin_grant_hint }}</p>
+            {% for player in players %}
+            <details class="player" data-name="{{ player.name }}">
+                <summary>
+                    <strong>{{ player.name }}</strong>
+                    <span>{{ t.level }} {{ player.level }}{% if not player.account %} · {{ t.admin_no_account }}{% elif player.account != player.name %} · {{ player.account }}{% endif %}</span>
+                </summary>
+                <form method="post" action="/admin/grant">
+                    <input type="hidden" name="USERID" value="{{ player.userid }}">
+                    <div class="amounts">
+                        {% for r in resources %}
+                        {% set id = r ~ "-" ~ player.userid %}
+                        <div>
+                            <label for="{{ id }}">{{ t["r_" + r] }}</label>
+                            <input id="{{ id }}" name="{{ r }}" type="number" step="1" min="-{{ max_amount }}" max="{{ max_amount }}" placeholder="0">
+                            <small>{{ "{:,}".format(player.balance[r][0]) }}{% if player.balance[r][1] %} <b>{{ "{:+,}".format(player.balance[r][1]) }} {{ t.admin_pending }}</b>{% endif %}</small>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <button class="button primary" type="submit">{{ t.admin_grant }}</button>
+                    <small>ID {{ player.userid }}</small>
+                </form>
+            </details>
+            {% endfor %}
+            {% else %}
+            <p>{{ t.admin_none }}</p>
+            {% endif %}
+        </div>
+
+        <details class="panel" {% if weak or error in ("admin_wrong_password", "admin_weak_password", "error_password") %}open{% endif %}>
+            <summary><h2>{{ t.admin_password }}</h2></summary>
+            <form method="post" action="/admin/password">
+                <input type="hidden" name="name" value="{{ admin.name }}" autocomplete="username">
+                <label for="current">{{ t.admin_current }}</label>
+                <input id="current" name="current" type="password" required autocomplete="current-password">
+                <label for="password">{{ t.admin_new }}</label>
+                <input id="password" name="password" type="password" required minlength="{{ limits.PASSWORD_MIN }}" maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="new-password">
+                <button class="button primary" type="submit">{{ t.admin_save }}</button>
+            </form>
+        </details>
+
+        <footer>{{ admin.name }} · {{ version }}</footer>
+    </main>
+    <script>
+        const plain = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+        document.getElementById("search")?.addEventListener("input", (event) => {
+            for (const player of document.querySelectorAll(".player")) player.hidden = !plain(player.dataset.name).includes(plain(event.target.value));
+        });
+        // A double click must not give twice
+        for (const form of document.forms) form.addEventListener("submit", () => { form.querySelector("[type=submit]").disabled = true; });
+        addEventListener("pageshow", () => { for (const button of document.querySelectorAll("[type=submit]")) button.disabled = false; });
+    </script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import json
 
+import battles
 from sessions import session, save_session, lock
 from get_game_config import get_name_from_item_id, get_attribute_from_item_id, get_attribute_from_goal_id, get_xp_from_level, get_weekly_reward_length, get_inventory_item_name, get_collection_name, get_collection_prize, get_premium_days
 from constants import Constant
@@ -95,6 +96,13 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
             # The game will reset chapter past on chapters 9 and above
             # So we're gonna ignore this key to allow the player to play up to chapter 99, after that it will reset to chapter 1
             print(f"Ignored {key}")
+            return
+
+        if key == "skip_wait":
+            # Paid (see resources_changed) to play again a mission that had to wait. See PAY_THE_WAIT in tools/patch_client.py
+            quest_id = str(json.loads(value)[0])
+            map["questTimes"].pop(quest_id, None)
+            print(f"Paid to play mission {quest_id} without waiting")
             return
 
         # questVars = {
@@ -314,8 +322,9 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
 
         # Keep up with resources
         playerInfo["cash"] = cash
-        map["xp"] = xp
-        map["gold"] = gold
+        if not save.get("fighting"): # it already counts the spoils, which come with end_attack
+            map["xp"] = xp
+            map["gold"] = gold
         map["oil"] = oil
         map["steel"] = steel
         map["wood"] = wood
@@ -823,8 +832,6 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
             return
 
         # TODO: Parse more data in the future
-        # TODO: Affect victim player save
-        # TODO: Attack logs
         
         voluntary_end = True
         victim = None # Victim info
@@ -885,6 +892,40 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
                 print(f"Won battle")
             else:
                 print(f"Lost battle")
+        battles.finish_attack(USERID, response)
+
+    elif cmd == "attack_player":
+        battles.start_attack(USERID, str(args[0]))
+        print(f"Attacking {args[0]}")
+
+    elif cmd == "spy_player":
+        battles.spy(USERID, str(args[0]))
+        print(f"Spying {args[0]}")
+
+    elif cmd == "clean_attacks":
+        battles.seen(USERID)
+        print("Attacks received were seen.")
+
+    elif cmd == "set_help_map":
+        help_map = save["privateState"]["helpMap"]
+        if args[0] not in help_map:
+            help_map.append(args[0])
+        print("Help seen:", args[0])
+
+    elif cmd == "reset_position_univers":
+        battles.restart_island(USERID)
+        print("Moved to another island.")
+
+    elif cmd == "reset_world_change":
+        save["privateState"]["worldChange"] = 0
+        print("New island reached.")
+
+    elif cmd == "apply_rewards_ranking":
+        # The cash comes with the command, like any other resource
+        units = json.loads(args[0]) or {}
+        for item_id, quantity in units.items():
+            add_store_item(map, int(item_id), int(quantity))
+        print("Island prize:", units)
 
     elif cmd == "rt_open_graph_unit":
         item = args[0]

@@ -1,0 +1,825 @@
+"""
+Builds the game client used by the page (assets_hd/flash/) from the original one, which is not modified.
+
+ - Best quality. The original sets stage.quality to "medium" when it starts, and again at every click:
+     Base.init:      stage.quality = "medium"   ->  "best"
+     Base.mouseUsed: if (quality != "MEDIUM")   ->  if (quality == "MEDIUM")
+
+ - Zoom towards the mouse. The original zooms in big steps and always towards the center of the screen.
+     Base.zoomMap is written again (see ZOOM_MAP). client/play.js calls it, little by little.
+
+ - Ask before an attack. The original lets a battle start that the server will not accept.
+     Assault.assaultEnemy asks the page first, and shows its answer (see ASK_BEFORE_ATTACK).
+
+ - Dialogs of the missions, which could not be read (see WRITE_LETTERS).
+
+ - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
+
+    python tools/patch_client.py
+"""
+import hashlib
+import os
+import re
+import struct
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NAME = os.path.join("flash", "Basesec_1.5.4.swf")
+DO_ABC = 82
+
+def replace_once(data, old, new):
+    assert data.count(old) == 1, f"expected once, found {data.count(old)} times: {old}"
+    return data.replace(old, new)
+
+def u30(value):
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    return bytes(out) + bytes([value])
+
+def assemble(lines, names, code_after=0, blocks={}):
+    """A tiny ActionScript assembler. Jumps are only forwards, to a label, or to "over": that many bytes
+    (code_after) after the end. A "block" is code that is already assembled."""
+    plain = {"this": 0xd0, "arg": 0xd1, "pushscope": 0x30, "return": 0x47, "returnvalue": 0x48, "istype": 0xb3, "equals": 0xab,
+             "number": 0x75, "integer": 0x73, "multiply": 0xa2, "divide": 0xa3, "subtract": 0xa1, "add": 0xa0, "negate": 0x90, "decrement": 0x93,
+             "true": 0x26, "false": 0x27, "null": 0x20}
+    jumps = {"iftrue": 0x11, "iffalse": 0x12, "if_not_greater": 0x0e, "if_not_less": 0x0c, "if_equal": 0x13}
+    code, pending = bytearray(), {}
+    for line in lines.split("\n"):
+        op, *args = line.split("//")[0].split() or [None]
+        if op is None:
+            continue
+        if op.endswith(":"):
+            for at in pending.pop(op[:-1]):
+                code[at:at + 3] = (len(code) - at - 3).to_bytes(3, "little")
+        elif op in plain:
+            code.append(plain[op])
+        elif op in jumps:
+            code.append(jumps[op])
+            pending.setdefault(args[0], []).append(len(code))
+            code += b"\0\0\0"
+        elif op in ("load", "store"):
+            code += bytes([0x62 if op == "load" else 0x63, int(args[0])])
+        elif op == "block":
+            code += blocks[args[0]]
+        elif op == "superconstructor":
+            code += b"\x49\0"
+        elif op == "byte":
+            code += bytes([0x24, int(args[0]) & 255])
+        elif op in ("find", "class", "get", "set"): # "class" goes before the arguments of "new"
+            code += bytes([{"find": 0x60, "class": 0x5d, "get": 0x66, "set": 0x61}[op]]) + u30(names[args[0]])
+        elif op == "array":
+            code += bytes([0x56, int(args[0])])
+        elif op in ("call", "callvalue", "new"): # without and with a result
+            code += {"call": b"\x4f", "callvalue": b"\x46", "new": b"\x4a"}[op] + u30(names[args[0]]) + u30(int(args[1]))
+        elif op == "string":
+            code += b"\x2c" + u30(names["'" + "".join(args)])
+        else:
+            raise ValueError(line)
+    for at in pending.pop("over", []):
+        code[at:at + 3] = (len(code) + code_after - at - 3).to_bytes(3, "little")
+    assert not pending
+    return bytes(code)
+
+# Operands of the instructions: how many numbers of variable size. The others have none, save those below
+ONE = {0x04, 0x05, 0x06, 0x08, 0x25, 0x2c, 0x2d, 0x2e, 0x2f, 0x31, 0x40, 0x41, 0x42, 0x49, 0x53, 0x55, 0x56, 0x58, 0x59, 0x5a, 0x5d,
+       0x5e, 0x5f, 0x60, 0x61, 0x62, 0x63, 0x66, 0x68, 0x6a, 0x6c, 0x6d, 0x6e, 0x6f, 0x80, 0x86, 0x92, 0x94, 0xb2, 0xc2, 0xc3, 0xf0,
+       0xf1, 0xf2}
+TWO = {0x32, 0x43, 0x44, 0x45, 0x46, 0x4a, 0x4c, 0x4e, 0x4f}
+JUMPS = range(0x0c, 0x1b)
+JUMP, SWITCH, THROW, RETURN, RETURN_VALUE = 0x10, 0x1b, 0x03, 0x47, 0x48
+
+def read_u30(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            return value, at
+
+def find_jumps(code, entries):
+    """[position, of its offset, origin of the offset, destination], the first three from the start of the
+    instruction. The code has to be walked, because the game has junk between its instructions"""
+    jumps, seen, pending = [], set(), list(entries)
+    while pending:
+        at = pending.pop()
+        while at not in seen:
+            seen.add(at)
+            op, start = code[at], at
+            at += 1
+            offsets = []
+            if op in JUMPS:
+                offsets = [at]
+                at += 3
+            elif op == SWITCH: # default, how many cases less one, and cases
+                count, cases = read_u30(code, at + 3)
+                at, offsets = cases + 3 * (count + 1), [at, *range(cases, cases + 3 * (count + 1), 3)]
+            elif op in (0x24, 0x65): # one byte
+                at += 1
+            else:
+                for _ in range(1 if op in ONE else 2 if op in TWO else 0):
+                    at = read_u30(code, at)[1]
+            for offset in offsets:
+                origin = 0 if op == SWITCH else 4
+                to = start + origin + int.from_bytes(code[offset:offset + 3], "little", signed=True)
+                jumps.append((start, offset - start, origin, to))
+                pending.append(to)
+            if op in (JUMP, SWITCH, THROW, RETURN, RETURN_VALUE):
+                break
+    return jumps
+
+class Method:
+    "The body of a method, to change its code. The positions are always those of the original code"
+    def __init__(self, abc, number, length):
+        # Body: method, stack, locals, scopes (2), length, code and exceptions
+        found = list(re.finditer(re.escape(u30(number)) + b"([^\x80-\xff]{4})" + re.escape(u30(length)) + b"(?=\xd0\x30)", abc, re.DOTALL))
+        assert len(found) == 1, number
+        self.abc, self.begin = abc, found[0].start(1)
+        self.stack, self.locals, *self.scopes = found[0][1]
+        at = found[0].end()
+        self.original = self.code = abc[at:at + length]
+        count, at = read_u30(abc, at + length)
+        self.exceptions = [] # from, to, target, type and name
+        for _ in range(count):
+            values = []
+            for _ in range(5):
+                value, at = read_u30(abc, at)
+                values.append(value)
+            self.exceptions.append(values)
+        self.end = at
+        self.last = length
+
+    def insert(self, at, new):
+        "Has to be called from the last position to the first. What jumped to that position goes to the new code"
+        assert at < self.last
+        self.last = at
+        moved = lambda position: position + len(new) if position >= at else position
+        code = bytearray(self.code[:at] + new + self.code[at:])
+        for start, offset, origin, to in find_jumps(self.code, [0] + [e[2] for e in self.exceptions]):
+            start, to = moved(start), to if to == at else moved(to)
+            code[start + offset:start + offset + 3] = (to - start - origin).to_bytes(3, "little", signed=True)
+        self.code = bytes(code)
+        self.exceptions = [[*map(moved, e[:3]), *e[3:]] for e in self.exceptions]
+
+    def skip(self, at, to):
+        "Writes a jump over some code"
+        assert to - at >= 4
+        self.code = self.code[:at] + bytes([JUMP]) + (to - at - 4).to_bytes(3, "little") + self.code[at + 4:]
+
+    def save(self, stack=0):
+        exceptions = b"".join(u30(value) for e in self.exceptions for value in e)
+        return (self.abc[:self.begin] + bytes([max(stack, self.stack), self.locals, *self.scopes]) + u30(len(self.code)) + self.code
+                + u30(len(self.exceptions)) + exceptions + self.abc[self.end:])
+
+# Positions in the tables of the original file
+NAMES = {
+    "Base": 2, "Main": 14, "Gui": 84, "Quest": 124, "tutorialMode": 269, "bModeSpy": 504, "bModeQuest": 593, "dragEnabled": 1768,
+    "mapLocked": 926, "currentZoom": 170, "MAX_ZOOM": 2176, "MIN_ZOOM": 2904, "buildingLayer": 218, "mouseX": 437, "mouseY": 452,
+    "setZoom": 821, "moveMap": 2150, "topX": 602, "topY": 594, "[index]": 65, "Array": 12,
+    "ExternalInterface": 244, "PopUp": 85, "PopupAlert": 308, "callFunction": 478, "getParams": 104, "openPopup": 125,
+    "'attackFriend": 13997, # a text
+    "getMaxTile": 19603, "ghostBuilding": 142, "bmd": 69, "BuildOutline.ghostBuilding": 349, "self": 95, "mc": 123, "BitmapClip.mc": 5172, "totalFrames": 888, "mcFire": 1226,
+    "flamesState": 3043, "Constants": 4, "FLAME_NONE": 4457, "mcBubbleSpeech": 1186, "say": 820, "visible": 32, "'": 1,
+    "TextFieldUtil": 36, "setHTML": 38, "Talk.field": 2343, "text": 261, "currentLetter": 5404, "substr": 881,
+    "mState": 337, "STATE_CONSTRUCT": 2217, "inConstruction": 679, "stepConstruct": 12552, "Items": 66, "globals": 169,
+    "CONSTRUCTING_TIME": 17542, "'Constructing": 14244, "STATE_INQUIRE": 747, "selectedBuilding": 314, "subcat_functional": 304,
+    "SUBCATFUNC_BUILDING_TOWER": 3073,
+    "Math": 26, "ceil": 397, "Language": 7, "getLiteral": 8, "Config": 37, "QUESTS_PERIOD_HOURS": 4804, "PopupConfirm": 565,
+    "openPopupMission": 12668, "_selectedQuest": 4029, "_questsInfo": 2751, "clip.id": 1845, "quest.id": 93,
+    "_timeForNextQuestPlay": 6371, "Player": 56, "canAfford": 605, "COST_CASH": 298, "moneyConfirm": 1258, "Commands": 86,
+    "queueCommand": 168, "CmdSetQuestVar": 3688, "questTimes": 4818, "setResource": 200, "'c": 994,
+}
+
+# Texts that the original does not have. They go after its own, whose positions do not change
+NEW_TEXTS = {
+    "'skip_wait": "skip_wait",
+    "'pay_or_wait": "You can play this mission once per #0# hours.<br/>Please wait #1#:#2#:#3#.<br/>Play it now for #4# cash?",
+    "'QUEST_SPEEDUP_PRICING": "QUEST_SPEEDUP_PRICING",
+}
+# The same with the names of properties, that are like another one
+NEW_NAMES = {"QUEST_SPEEDUP_PRICING": 14074} # BUILD_SPEEDUP_PRICING
+
+def add_constants(abc):
+    "Returns the code with the new texts and names, and the positions of all"
+    names = dict(NAMES)
+    def skip(at, sizes): # Goes over a table, and returns how many it has and where they begin and end
+        count, begin = read_u30(abc, at)
+        at, entries = begin, []
+        for _ in range(count - 1):
+            entries.append(at)
+            at = sizes(at)
+        return max(count, 1), begin, entries, at
+    number = lambda at: read_u30(abc, at)[1]
+    def numbers(at):
+        count, at = read_u30(abc, at)
+        for _ in range(count):
+            at = number(at)
+        return at
+    def text(at):
+        size, at = read_u30(abc, at)
+        return at + size
+    def name(at):
+        kind, at = abc[at], at + 1
+        if kind == 0x1d: # with types
+            return numbers(number(at))
+        return at if kind in (0x11, 0x12) else number(at) if kind in (0x0f, 0x10, 0x1b, 0x1c) else number(number(at))
+
+    at = abc.index(0, 4) + 5 # flags, name of the code and version
+    for sizes in (number, number, lambda at: at + 8):
+        at = skip(at, sizes)[-1]
+    out, done = [], 0
+    def extend(at, sizes, new):
+        "Adds to the table that begins there. Returns where it ends"
+        nonlocal done
+        count, begin, _, end = skip(at, sizes)
+        out.extend((abc[done:at], u30(count + len(new)), abc[begin:end], *new))
+        done = end
+        return count, end
+    texts = [u30(len(t.encode())) + t.encode() for t in NEW_TEXTS.values()]
+    count, at = extend(at, text, texts)
+    names.update(zip(NEW_TEXTS, range(count, count + len(texts))))
+    at = skip(at, lambda at: number(at + 1))[-1] # namespaces
+    at = skip(at, numbers)[-1] # and their sets
+    entries = skip(at, name)[2]
+    new = []
+    for key, like in NEW_NAMES.items():
+        entry = entries[like - 1]
+        assert abc[entry] == 9 # kind, text and set of namespaces
+        new.append(b"\x09" + u30(names["'" + key]) + abc[number(entry + 1):name(entry)])
+    count, at = extend(at, name, new)
+    names.update(zip(NEW_NAMES, range(count, count + len(new))))
+    return b"".join(out) + abc[done:], names
+
+ZOOM_MAP_METHOD, ZOOM_MAP_LENGTH = 164, 362
+
+# zoomMap([times, x, y]): multiplies the zoom, keeping under the mouse the point x, y of the map. Without
+# them, the point that is there now. Returns [zoom, x, y], to go on with the same point in the next call:
+# moveMap only moves whole pixels, and otherwise the errors would add up.
+# Returns -1 during the tutorial (which needs the map still) and nothing if the map is locked.
+# The mouse wheel also calls it, with an event, and is ignored.
+ZOOM_MAP = """
+    this
+    pushscope
+    find Base
+    get Main
+    get tutorialMode
+    iffalse playing
+    byte -1
+    returnvalue
+  playing:
+    this
+    get bModeSpy
+    iftrue locked
+    this
+    get mapLocked
+    iftrue locked
+    arg
+    find Array
+    istype
+    iffalse locked
+    this
+    get bModeQuest
+    iffalse free
+    find Quest
+    get dragEnabled
+    iffalse locked
+
+  free:                     // zoom = currentZoom * times, between MIN_ZOOM and MAX_ZOOM
+    this
+    get currentZoom
+    arg
+    byte 0
+    get [index]
+    number
+    multiply
+    store 2
+    load 2
+    this
+    get MAX_ZOOM
+    if_not_greater not_max
+    this
+    get MAX_ZOOM
+    number
+    store 2
+  not_max:
+    load 2
+    this
+    get MIN_ZOOM
+    if_not_less not_min
+    this
+    get MIN_ZOOM
+    number
+    store 2
+
+  not_min:
+    arg
+    byte 1
+    get [index]
+    number
+    store 3
+    arg
+    byte 2
+    get [index]
+    number
+    store 4
+    load 3
+    load 3
+    equals                  // false if it is NaN
+    iftrue known
+    this
+    get buildingLayer
+    get mouseX
+    this
+    get topX
+    subtract
+    number
+    store 3
+    this
+    get buildingLayer
+    get mouseY
+    this
+    get topY
+    subtract
+    number
+    store 4
+
+  known:
+    find Base
+    get Gui
+    load 2
+    call setZoom 1
+    this
+    load 2
+    false
+    true
+    call setZoom 3
+    this                    // moveMap((layer.mouseX - topX - x) * zoom, the same with y)
+    this
+    get buildingLayer
+    get mouseX
+    this
+    get topX
+    subtract
+    load 3
+    subtract
+    load 2
+    multiply
+    this
+    get buildingLayer
+    get mouseY
+    this
+    get topY
+    subtract
+    load 4
+    subtract
+    load 2
+    multiply
+    call moveMap 2
+    load 2
+    load 3
+    load 4
+    array 3
+    returnvalue
+  locked:
+    return
+"""
+
+def patch_zoom(abc):
+    # Body: method, stack, locals, scopes (2), length and code
+    begin = b"\xd0\x30\x21\x10\x0a\x00\x00\xd2\x93"
+    head = u30(ZOOM_MAP_LENGTH) + begin
+    assert abc.count(head) == 1
+    length_at = abc.index(head)
+    code_at = length_at + len(u30(ZOOM_MAP_LENGTH))
+    info = abc[length_at - 4:length_at]
+    assert abc[:length_at - 4].endswith(u30(ZOOM_MAP_METHOD)) and abc[code_at + ZOOM_MAP_LENGTH - 1] == 0x47
+    code = assemble(ZOOM_MAP, NAMES)
+    return abc[:length_at - 4] + bytes([max(info[0], 5), 6]) + info[2:] + u30(len(code)) + code + abc[code_at + ZOOM_MAP_LENGTH:]
+
+ASSAULT_METHOD, ASSAULT_LENGTH = 917, 350
+
+# The page answers with the reason why that player can not be attacked, or nothing.
+# The name of the function had to be one of the texts that the game already has.
+ASK_BEFORE_ATTACK = """
+    find ExternalInterface
+    string attackFriend
+    arg
+    callvalue callFunction 2
+    store LOCAL
+    load LOCAL
+    iffalse allowed
+    find Base
+    get PopUp
+    find PopupAlert
+    load LOCAL
+    callvalue getParams 1
+    call openPopup 1
+    return
+  allowed:
+"""
+
+def patch_attack(abc):
+    begin = b'\xd00`\x96\x01\x10\r\x00\x00\x92\x02\xd2\xc2\x02' # the first two are this, pushscope
+    head = u30(ASSAULT_LENGTH) + begin
+    assert abc.count(head) == 1
+    length_at = abc.index(head)
+    code_at = length_at + len(u30(ASSAULT_LENGTH))
+    stack, locals_ = abc[length_at - 4], abc[length_at - 3]
+    assert abc[:length_at - 4].endswith(u30(ASSAULT_METHOD)) and abc[code_at + ASSAULT_LENGTH - 1] == 0x47
+    code = assemble(ASK_BEFORE_ATTACK.replace("LOCAL", str(locals_)), NAMES)
+    code = abc[code_at:code_at + 2] + code + abc[code_at + 2:code_at + ASSAULT_LENGTH]
+    return abc[:length_at - 4] + bytes([max(stack, 3), locals_ + 1]) + abc[length_at - 2:length_at] + u30(len(code)) + code + abc[code_at + ASSAULT_LENGTH:]
+
+# Ruffle, like Flash, walks all the objects of the scene, thousands, each time that a clip goes to another
+# frame. It does not for the clips of files that say to be for Flash 9: so the server says it of the units,
+# buildings and effects (see static_assets_loader). In those, the objects of the new frame are not ready until
+# the end of the frame, but the game looks for them at once. This method, which the game never used, gets a clip
+# and prepares them: the constructor of Sprite, superclass of this class, does just that.
+CONSTRUCT_CHILDREN = """
+    this
+    pushscope
+    arg
+    superconstructor
+    arg
+    returnvalue
+"""
+PREPARE = """
+    find Base
+    get Main
+    %s
+    call getMaxTile 1
+"""
+GOES_TO_FRAME = [ # method, length, position after the change of frame, and clip
+    (1089, 549, 172, "this\nget bmd"),           # IsoElement.setGraphic
+    (1107, 254, 190, "this\nget ghostBuilding"), # IsoElement.changeDirection
+    (1729, 326, 189, "this\nget ghostBuilding"), # IsoUnit.updateAnimation
+    (1850, 719, 360, "this\nget BuildOutline.ghostBuilding"), # BuildOutline.highlightBuilding
+    (1852, 896, 532, "this\nget BuildOutline.ghostBuilding"), # BuildOutline.setBuilding
+    (2951, 216, 77, "arg"),                      # ItemButtonLarge.cycleAnimation. "arg" is here the first variable
+    (4094, 212, 73, "arg"),                      # AnimatedUnit.cycleAnimation
+    (7309, 212, 73, "arg"),                      # AnimatedUnitCentered.cycleAnimation
+    (10726, 216, 77, "arg"),                     # UnitTooltip.cycleAnimation
+    (8704, 350, 294, "find self\nget bmd"),      # SpecialBunkerDelegate.onControlAnimation
+    (6333, 59, 26, "this\nget BitmapClip.mc"),   # BitmapClip.bakeFrame
+]
+
+# The explosions that have only one frame also went to it, dozens of times per frame
+ONLY_WITH_FRAMES = """
+    find mc
+    get totalFrames
+    byte 1
+    if_not_greater over
+"""
+BLASTS = [(2888, 83, 51, 59), (2889, 60, 42, 52)] # Blast.init and tick: position of the change of frame, and after it
+# LoadingMC, NewGoalMC, GoalProgressMC and IconTutorialMC: their last frame goes to the first, which they would do anyway
+LAST_FRAMES = [6725, 6420, 6456, 4482]
+
+# Each building had a fire, and each unit a speech bubble, hidden. Now they are made when they are needed
+FIRE = (1588, 511, 143, 287) # IsoBuilding.setGraphic: position where it is made, and after hiding it
+LIGHT_FIRE = """
+    this
+    get mcFire
+    iftrue made
+    this
+    get flamesState
+    find Constants
+    get FLAME_NONE
+    if_equal made
+    block fire
+  made:
+"""
+BUBBLE = (1703, 863, 346, 424) # constructor of IsoUnit
+MAKE_BUBBLE = """
+    this
+    get mcBubbleSpeech
+    iftrue made
+    block bubble
+  made:
+"""
+SAY_NOTHING = """
+    arg
+    get mcBubbleSpeech
+    iftrue made
+    arg
+    string
+    true
+    call say 2
+    arg
+    get mcBubbleSpeech
+    false
+    set visible
+  made:
+"""
+
+def patch_speed(abc):
+    method = Method(abc, 97, 224) # Base.getMaxTile
+    method.code, method.exceptions = assemble(CONSTRUCT_CHILDREN, NAMES), []
+    abc = method.save(2)
+
+    for number, length, at, clip in GOES_TO_FRAME:
+        method = Method(abc, number, length)
+        method.insert(at, assemble(PREPARE % clip, NAMES))
+        abc = method.save(method.stack + 2)
+    for number, length, at, after in BLASTS:
+        method = Method(abc, number, length)
+        method.insert(at, assemble(ONLY_WITH_FRAMES, NAMES, after - at))
+        abc = method.save(3)
+    for number in LAST_FRAMES:
+        method = Method(abc, number, 25)
+        method.code = method.code[:2] + bytes([RETURN])
+        abc = method.save()
+
+    *number, begin, end = FIRE
+    method = Method(abc, *number)
+    make_fire = method.original[begin:271] # until it goes to its first frame
+    method.skip(begin, end)
+    stack = method.stack
+    abc = method.save()
+    method = Method(abc, 1560, 214) # IsoBuilding.updateFlamesGraphics
+    method.insert(162, assemble(LIGHT_FIRE, NAMES, blocks={"fire": make_fire}))
+    abc = method.save(stack)
+
+    *number, begin, end = BUBBLE
+    method = Method(abc, *number)
+    make_bubble = method.original[begin:end]
+    method.skip(begin, end)
+    stack = method.stack
+    abc = method.save()
+    method = Method(abc, 1736, 225) # IsoUnit.say
+    method.insert(49, assemble(MAKE_BUBBLE, NAMES, blocks={"bubble": make_bubble}))
+    abc = method.save(stack)
+    method = Method(abc, 5171, 195) # Speech.talkSentence, which places the bubble before saying
+    method.insert(150, assemble(SAY_NOTHING, NAMES))
+    return method.save()
+
+# The characters of the missions write their dialogs letter by letter: the game adds one to what the field
+# has, as a paragraph. Ruffle counts the end of the paragraph as part of the text, so each letter got its own line
+WRITE_LETTERS = """
+    find TextFieldUtil
+    this
+    get Talk.field
+    this
+    get text
+    byte 0
+    this
+    get currentLetter
+    byte 1
+    add
+    callvalue substr 2
+    call setHTML 2
+"""
+
+def patch_dialogs(abc):
+    method = Method(abc, 2503, 113) # Talk.doTalk
+    method.skip(31, 86)
+    method.insert(86, assemble(WRITE_LETTERS, NAMES))
+    return method.save(6)
+
+# After placing a wall the game keeps it in the mouse, to place another one. With this, also the turrets and
+# the bunkers. Each one is paid and has the same checks. Those of the storage are placed one by one.
+# It goes over the call to setMouseToInquire, which leaves the mouse free
+KEEP_PLACING = """
+    this
+    get mState
+    find Constants
+    get STATE_INQUIRE
+    equals
+    iftrue leave
+    this
+    get selectedBuilding
+    get subcat_functional
+    find Constants
+    get SUBCATFUNC_BUILDING_TOWER
+    equals
+    iftrue over
+  leave:
+"""
+# With the mouse free, the game clicks on what was just placed, and this starts its construction. Now it has
+# to be started without the click, also for the walls, that needed one click each
+START_BUILDING = """
+    this
+    get mState
+    find Constants
+    get STATE_CONSTRUCT
+    equals
+    iffalse other
+    block placed
+    get inConstruction
+    iffalse other
+    block placed
+    string Constructing
+    find Base
+    get Items
+    get globals
+    get CONSTRUCTING_TIME
+    call stepConstruct 2
+  other:
+"""
+
+def patch_placing(abc):
+    method = Method(abc, 79, 4973) # Base.mouseUsed
+    placed = b"\x65\x01\x6c\x10" # variable 16 of the function
+    method.insert(2755, assemble(START_BUILDING, NAMES, blocks={"placed": placed}))
+    method.insert(2750, assemble(KEEP_PLACING, NAMES, 2755 - 2750))
+    return method.save()
+
+# Each mission can be played every four hours. The game only told how long to wait. Now it also offers to
+# play at once for some cash, according to what is left: QUEST_SPEEDUP_PRICING, in the configuration of the
+# game, is [minutes, cash for them]. "Yes" goes to openPopupMission, which opens the mission, and charges it
+# if it is still waiting.
+PRICE = """
+    find Math
+    load TIME
+    byte 60
+    divide
+    find Base
+    get Items
+    get globals
+    get QUEST_SPEEDUP_PRICING
+    byte 0
+    get [index]
+    divide
+    callvalue ceil 1
+    find Base
+    get Items
+    get globals
+    get QUEST_SPEEDUP_PRICING
+    byte 1
+    get [index]
+    multiply
+    integer
+"""
+PAY_OR_WAIT = """
+    find Base
+    get PopUp
+    find PopupConfirm
+    find Language
+    string pay_or_wait
+    find Config
+    get QUESTS_PERIOD_HOURS
+    load 4                  // hours, minutes and seconds
+    load 5
+    load 6
+""" + PRICE.replace("TIME", "3") + """
+    array 5
+    callvalue getLiteral 2
+    this
+    get openPopupMission
+    null
+    callvalue getParams 3
+    call openPopup 1
+    false
+    returnvalue
+"""
+PAY_THE_WAIT = """
+    this
+    get _questsInfo
+    this
+    get _selectedQuest
+    decrement
+    get [index]
+    get quest.id
+    store QUEST
+    find Quest
+    load QUEST
+    callvalue _timeForNextQuestPlay 1
+    integer
+    store TIME
+    load TIME
+    byte 0
+    if_not_greater ready
+""" + PRICE + """
+    store PRICE
+    find Base
+    get Player
+    load PRICE
+    find Constants
+    get COST_CASH
+    callvalue canAfford 2
+    iftrue rich
+    find Base
+    get PopUp
+    load PRICE
+    find Constants
+    get COST_CASH
+    call moneyConfirm 2
+    return
+  rich:
+    find Base
+    get Commands
+    class CmdSetQuestVar
+    string skip_wait
+    load QUEST
+    load PRICE
+    array 2
+    new CmdSetQuestVar 2
+    call queueCommand 1
+    find Base
+    get Main
+    get questTimes
+    load QUEST
+    byte 0
+    set [index]
+  ready:
+"""
+# The command that is used has no price of its own
+CHARGE = """
+    arg
+    string skip_wait
+    equals
+    iffalse other
+    this
+    load 2
+    byte 1
+    get [index]
+    integer
+    negate
+    string c
+    call setResource 2
+  other:
+"""
+CHOOSE_MISSION = """
+    this
+    load 2
+    get clip.id
+    set _selectedQuest
+"""
+
+# Each time that something is built, moved or destroyed the game paints the areas of the map that are
+# connected, to know where the units can go. To find the next area it searched again from the first cell,
+# which with many closed areas took a while. Now it goes on from the last one
+def patch_areas(abc):
+    method = Method(abc, 559, 999) # AStar.pintarMapa
+    #      pushbyte -1; setlocal 3; pushbyte 0; setlocal 11  ->  getlocal 3; setlocal 11; pushbyte -1; setlocal 3
+    old, new = b"\x24\xff\xd7\x24\0\x63\x0b", b"\xd3\x63\x0b\x24\xff\xd7\x02"
+    assert method.code[294:301] == old
+    method.code = method.code[:294] + new + method.code[301:]
+    return method.save()
+
+def patch_missions(abc, names):
+    for number in (4016, 4021): # PopupQuestsMap.fichaClick and cuartelClick: the picture and the base
+        method = Method(abc, number, 86)
+        method.insert(64, assemble(CHOOSE_MISSION, names))
+        abc = method.save()
+    method = Method(abc, 4022, 347) # PopupQuestsMap.canPlayQuest
+    method.insert(293, assemble(PAY_OR_WAIT, names))
+    abc = method.save(14)
+    method = Method(abc, 4005, 305) # PopupQuestsMap.openPopupMission
+    code = PAY_THE_WAIT
+    for i, name in enumerate(("QUEST", "TIME", "PRICE")):
+        code = re.sub(rf"\b(load|store) {name}\b", rf"\1 {method.locals + i}", code)
+    method.insert(2, assemble(code, names))
+    method.locals += 3
+    abc = method.save(8)
+    method = Method(abc, 10557, 38) # CmdSetQuestVar
+    method.insert(37, assemble(CHARGE, names))
+    return method.save(4)
+
+def patch_abc(abc):
+    abc, names = add_constants(abc)
+    abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_speed(patch_attack(patch_zoom(abc)))))), names)
+    # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
+    # With another address, the browsers that keep it do not use it
+    abc = replace_once(abc, b"\x11collectibles3.png", b"\x13collectibles3.png?2")
+    # String constant: length + text
+    abc = replace_once(abc, b"\x06medium", b"\x04best")
+    # pushstring "MEDIUM" (constant 10384); equals; not; iffalse +18  ->  iftrue +18
+    return replace_once(abc, b"\x2c\x90\x51\xab\x96\x12\x12\x00\x00", b"\x2c\x90\x51\xab\x96\x11\x12\x00\x00")
+
+ORIGINAL = "e4ce0218920a30fceee85ba750df3eedffa3f90e977bd117655704e297e0dc77"
+
+def patch(swf):
+    assert hashlib.sha256(swf).hexdigest() == ORIGINAL, "not the client this was made for"
+    assert swf[:3] == b"CWS"
+    body = zlib.decompress(swf[8:])
+    o = (5 + (body[0] >> 3) * 4 + 7) // 8 + 4
+    out = [body[:o]]
+    patched = 0
+    while o < len(body):
+        header = struct.unpack_from("<H", body, o)[0]
+        start, code, size = o + 2, header >> 6, header & 63
+        if size == 63:
+            size = struct.unpack_from("<I", body, start)[0]
+            start += 4
+        if code == DO_ABC:
+            abc = patch_abc(body[start:start + size])
+            out.append(struct.pack("<HI", (code << 6) | 63, len(abc)) + abc)
+            patched += 1
+        else:
+            out.append(body[o:start + size])
+        o = start + size
+    assert patched == 1
+    body = b"".join(out)
+    return b"CWS" + swf[3:4] + struct.pack("<I", len(body) + 8) + zlib.compress(body, 9)
+
+if __name__ == "__main__":
+    with open(os.path.join(ROOT, "assets", NAME), "rb") as f:
+        result = patch(f.read())
+    dst = os.path.join(ROOT, "assets_hd", NAME)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(dst, "wb") as f:
+        f.write(result)
+    print("Written", dst, len(result))

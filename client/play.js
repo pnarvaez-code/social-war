@@ -32,13 +32,14 @@
         ultra:  { density: (dpr) => Math.min(Math.max(dpr, 2), 3), pixels: 3840 * 2160 },
         high:   { density: (dpr) => Math.min(dpr, 2),              pixels: 2560 * 1440 },
         medium: { density: (dpr) => Math.min(dpr, 1.25),           pixels: 1920 * 1080 },
-        low:    { density: () => 0.8,                              pixels: 1280 * 720 },
+        low:    { density: () => MIN_DENSITY,                              pixels: 1280 * 720 },
     };
-    const LEVELS = Object.keys(QUALITY);
+    const MIN_DENSITY = 0.8;
     const MAX_SIDE = 4096; // biggest canvas side that every phone accepts
 
     let quality = settings.get("quality", "ultra");
     if (!(quality in QUALITY)) quality = "ultra";
+    let sharpness = 1; // part of that density in use, see keepFluid()
 
     // Ruffle sizes its canvas with window.devicePixelRatio, so that is how it is told the density
     const screenRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio").get;
@@ -72,7 +73,9 @@
             Math.sqrt(pixels / (width * height)),
             MAX_SIDE / Math.max(width, height),
         );
-        drawRatio = ratio * scale;
+        // On a phone the game is shrunk, so the same density would leave its texts unreadable
+        const least = Math.min(ratio, MIN_DENSITY / Math.min(1, scale));
+        drawRatio = Math.max(ratio * sharpness, least) * scale;
         game.style.width = width / scale + "px";
         game.style.height = height / scale + "px";
         game.style.transform = `translateY(${strip}px) scale(${scale})`;
@@ -81,6 +84,7 @@
 
     function setQuality(level) {
         quality = level;
+        sharpness = 1;
         settings.set("quality", level);
         layout();
         for (const input of document.getElementsByName("quality")) input.checked = input.value === level;
@@ -155,13 +159,89 @@
         ].map((name) => [name, noSocial])),
     });
 
+    /* ---------- Battles against other players ---------- */
+
+    // The game asks before an attack, and shows the reason if it is not possible. It can not wait
+    // for a promise, hence the synchronous request (its name is explained in tools/patch_client.py)
+    window.attackFriend = (victim) => {
+        const request = new XMLHttpRequest();
+        request.open("GET", "/battles/refusal?victim=" + encodeURIComponent(victim), false);
+        try { request.send(); } catch { return TEXTS.js_offline; }
+        return request.status === 200 ? request.responseText : TEXTS.js_offline;
+    };
+
+    let lastNews = Number(GAME.parameters.serverTime);
+    async function checkNews() {
+        if (document.hidden) return;
+        try {
+            const { now, attacks } = await (await realFetch("/battles/news?since=" + lastNews)).json();
+            lastNews = now;
+            const attack = attacks.at(-1);
+            if (!attack) return;
+            const text = (attack.won ? TEXTS.js_attack_won : TEXTS.js_attack_lost)
+                .replace("{name}", () => attack.name).replace("{gold}", attack.gold);
+            // The game shows the results when it loads
+            toast(text, TEXTS.js_attack_see, () => saveAndThen(() => location.reload()));
+        } catch { /* there will be another time */ }
+    }
+
+    /* ---------- Zoom ---------- */
+
+    // Towards the mouse or the fingers, and smoothly: what is asked is done little by little.
+    // See zoomMap in tools/patch_client.py
+    let zoomLeft = 0;         // logarithm of how much zoom is still to be done
+    let zooming = false;
+    let held = [];            // x, y of the point of the map that stays under the mouse or the fingers
+    let tutorialWarned = 0;
+
+    function zoom(amount) {
+        zoomLeft = Math.max(-1.5, Math.min(1.5, zoomLeft + amount));
+        if (zooming) return;
+        zooming = true;
+        let last = performance.now(), before;
+        const step = (now) => {
+            // The same speed whatever the frames per second
+            const part = Math.abs(zoomLeft) < 0.01 ? zoomLeft : zoomLeft * (1 - Math.exp(-Math.max(now - last, 8) / 70));
+            last = now;
+            zoomLeft -= part;
+            let after;
+            try { after = player.zoomMap?.([Math.exp(part), ...held]); } catch { /* not loaded yet */ }
+            if (after === -1 && Date.now() - tutorialWarned > 20000) {
+                tutorialWarned = Date.now();
+                toast(TEXTS.js_zoom_tutorial);
+            }
+            const level = Array.isArray(after) ? after.shift() : 0;
+            if (level) held = after;
+            // Stop also when it is not possible now, or there is no more zoom
+            if (!zoomLeft || !level || level === before) {
+                zoomLeft = 0;
+                zooming = false;
+                return;
+            }
+            before = level;
+            requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+    }
+
+    window.addEventListener("pointermove", (event) => { if (event.pointerType === "mouse") held = []; }, { capture: true });
+    window.addEventListener("pointerdown", () => { held = []; }, { capture: true });
+
+    // A wheel turns 100 px (or 3 lines) each time, a trackpad sends many small steps.
+    // Pinching on a trackpad arrives as a wheel with Ctrl, in even smaller steps
+    stage.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        if (!zooming) held = [];  // something else may have moved the map
+        const pixels = event.deltaY * [1, 33, 300][event.deltaMode];
+        zoom(-Math.max(-300, Math.min(300, pixels)) * (event.ctrlKey && Math.abs(pixels) < 50 ? 0.01 : 0.0018));
+    }, { capture: true, passive: false });
+
     /* ---------- Touch ---------- */
 
     // The game expects a mouse that hovers, presses and releases in different moments.
     // A tap does it all at once, and a second finger would be taken for a drag.
     const TAP_SLOP = 8;       // px a finger may tremble without being a drag
     const PRESS_DELAY = 110;  // ms to wait for a second finger before pressing
-    const ZOOM_STEP = 1.12;   // how much fingers must open or close for each step of the wheel
     const fingers = new Map();
     let gesture = null;       // {id, x, y, pressed, timer} of the finger acting as the mouse
     let pinch = null;         // {distance, x, y}
@@ -203,10 +283,6 @@
         return { distance: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     }
 
-    function wheel(point, deltaY) {
-        canvas()?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, composed: true, cancelable: true, clientX: point.x, clientY: point.y, deltaY, deltaMode: 0 }));
-    }
-
     function onTouch(event) {
         // Only real fingers on the game. What mouse() sends is not "trusted" and goes through
         if (!event.isTrusted || event.pointerType !== "touch") return;
@@ -232,9 +308,10 @@
             fingers.set(event.pointerId, point);
             if (pinch && fingers.size >= 2) {
                 const now = pinchState();
-                const ratio = now.distance / pinch.distance;
-                if (ratio > ZOOM_STEP || ratio < 1 / ZOOM_STEP) {
-                    wheel(now, ratio > 1 ? -100 : 100);
+                if (Math.hypot(now.distance - pinch.distance, now.x - pinch.x, now.y - pinch.y) > 2) {
+                    mouse("pointerenter", now, event.pointerId, 0);
+                    mouse("pointermove", now, event.pointerId, 0);
+                    zoom(Math.log(now.distance / pinch.distance));
                     pinch = now;
                 }
             } else if (gesture?.id === event.pointerId) {
@@ -299,7 +376,8 @@
         started = true;
         loader.hidden = true;
         document.body.classList.add("playing");
-        setTimeout(watchSpeed, 15000);
+        setTimeout(keepFluid, 10000);
+        setInterval(checkNews, 60000);
     }
 
     function failed(error) {
@@ -311,21 +389,84 @@
     }
     $("retry").onclick = () => location.reload();
 
-    // Offers a lower quality, once, if the device can not keep up
-    function watchSpeed() {
-        if (quality === "low" || settings.get("speed_warned", "0") === "1") return;
-        let count = 0, start = performance.now();
+    /* ---------- If the game stops ---------- */
+
+    // If the graphics card runs out of memory, or Ruffle breaks, the picture stays still for ever. Then the
+    // page saves and starts again by itself, with one level of quality less so that it does not repeat.
+    let recovering = false;
+    function recover(reason) {
+        if (recovering) return;
+        recovering = true;
+        console.error("The game stopped:", reason);
+        const levels = Object.keys(QUALITY), lower = levels[Math.min(levels.indexOf(quality) + 1, levels.length - 1)];
+        settings.set("quality", lower);
+        const last = Number(settings.get("recovered", 0)), again = Date.now() - last < 30000;
+        settings.set("recovered", Date.now());
+        $("loader-text").textContent = TEXTS.js_stopped;
+        $("loader-hint").hidden = true;
+        loader.hidden = false;
+        if (!again) return saveAndThen(() => location.reload());
+        failed(reason); // it has just been tried: let the player decide
+        $("loader-text").textContent = TEXTS.js_stopped;
+    }
+
+    function watch() {
+        // It does not bubble, hence the capture
+        player.shadowRoot.addEventListener("webglcontextlost", () => recover("the graphics were lost"), { capture: true });
+        const panic = () => player.shadowRoot.querySelector("#panic");
+        new MutationObserver(() => { if (started && panic()) recover("Ruffle failed"); })
+            .observe(player.shadowRoot, { childList: true, subtree: true });
+    }
+
+    /* ---------- Fluidity ---------- */
+
+    // Frames per second that the browser manages to draw, or null if the page was hidden meanwhile
+    const measureSpeed = (ms) => new Promise((done) => {
+        let frames = 0, hidden = document.hidden;
+        const start = performance.now();
         const tick = () => {
-            if (document.hidden) { setTimeout(watchSpeed, 15000); return; }
-            count++;
-            const seconds = (performance.now() - start) / 1000;
-            if (seconds < 6) { requestAnimationFrame(tick); return; }
-            if (count / seconds < 14) {
-                settings.set("speed_warned", "1");
-                toast(TEXTS.js_slow, TEXTS.js_lower, () => setQuality(LEVELS[LEVELS.indexOf(quality) + 1]));
-            }
+            frames++;
+            hidden ||= document.hidden;
+            const time = performance.now() - start;
+            if (time < ms) requestAnimationFrame(tick); else done(hidden ? null : frames / time * 1000);
         };
         requestAnimationFrame(tick);
+    });
+
+    // The chosen quality is the maximum. While the device can not keep up, the game is drawn with fewer
+    // pixels, and with more again when there is time to spare. If that does not make it faster, because
+    // the drawing was not the problem, the sharpness is given back.
+    const SLOW = 25, STEP = 0.75, MIN_SHARPNESS = 0.3; // the game runs at 30 frames per second
+    async function keepFluid() {
+        const change = async (value) => {
+            sharpness = value;
+            layout();
+            await wait(500);
+            return await measureSpeed(3000);
+        };
+        let best = 0, pause = 15, nextDrop = 0, nextRise = 0;
+        for (;;) {
+            const speed = await measureSpeed(3000), before = sharpness, level = quality, now = performance.now() / 1000;
+            if (speed === null) { await wait(1000); continue; }
+            best = Math.max(best, speed);
+            if (speed < SLOW && before > MIN_SHARPNESS && level !== "low" && now > nextDrop) {
+                const after = await change(before * (speed < SLOW / 2 ? 0.5 : STEP));
+                if (after !== null && after < speed * 1.08 && level === quality) {
+                    await change(before);
+                    nextDrop = now + pause;
+                    pause = Math.min(pause * 2, 600);
+                }
+                nextRise = now + 30;
+            } else if (before < 1 && speed > SLOW && speed > best * 0.85 && now > nextRise) {
+                const after = await change(Math.min(1, before / STEP));
+                if (after !== null && after < SLOW && level === quality) {
+                    await change(before);
+                    nextRise = now + 120;
+                } else {
+                    nextRise = now + 10;
+                }
+            }
+        }
     }
 
     let player;
@@ -334,10 +475,11 @@
         player = window.RufflePlayer.newest().createPlayer();
         setQuality(quality);
         game.append(player);
-        // watchSpeed() already deals with slow devices, this warning would only get in the way
+        // keepFluid() already deals with slow devices, this warning would only get in the way
         const style = document.createElement("style");
         style.textContent = "#hardware-acceleration-modal { display: none !important }";
         player.shadowRoot.append(style);
+        watch();
         // The browser tells that a finger has left the game as soon as it is lifted, which would cancel the
         // click that is still on its way. These events are only seen from inside the player
         for (const type of ["pointerenter", "pointerleave", "pointerover", "pointerout"]) {
@@ -360,6 +502,7 @@
             backgroundColor: "#1b2408",
             warnOnUnsupportedContent: false,
             logLevel: "error",
+            maxExecutionDuration: 60, // seconds. Past them the game is stopped, and a slow phone needs its time
         }).then(() => {
             setSound(settings.get("sound", "1") === "1");
             setTimeout(ready, 20000); // in case the game does not tell

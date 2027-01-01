@@ -17,9 +17,10 @@
         <div class="panel">
             {% if error %}<p class="error" role="alert">{{ t[error] }}</p>{% endif %}
 
-            {% if player and not error and not signup %}
+            {% if (player or admin) and not error and not signup %}
             <section>
-                <a class="button primary" href="/play.html">{{ t.continue_as }} {{ player.name }}</a>
+                {% if player %}<a class="button primary" href="/play.html">{{ t.continue_as }} {{ player.name }}</a>{% endif %}
+                {% if admin %}<a class="button" href="/admin" style="margin-top: 12px">{{ t.admin_title }}</a>{% endif %}
                 <form method="post" action="/logout" class="switch"><button type="submit">{{ t.log_out }}</button></form>
             </section>
 

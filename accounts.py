@@ -4,6 +4,7 @@ Player accounts: a name and a password for each empire.
 They are only needed by people who reach the server through the network.
 Someone playing on the very same computer picks an empire from the list, as always.
 """
+import hashlib
 import json
 import os
 import threading
@@ -82,20 +83,47 @@ def create(name: str, password: str, make_userid) -> str:
 def set_password(name: str, password: str, userid: str):
     "Creates or replaces the account of an existing empire"
     with lock:
-        accounts = {k: v for k, v in _load().items() if v["userid"] != userid}
+        before = _load()
+        accounts = {k: v for k, v in before.items() if v["userid"] != userid}
         if name.casefold() in accounts:
             raise ValueError("name taken by another empire")
         accounts[name.casefold()] = {"name": name, "password": generate_password_hash(password), "userid": userid}
+        if any(v.get("admin") for v in before.values() if v["userid"] == userid):
+            accounts[name.casefold()]["admin"] = True
         _store(accounts)
+
+def set_admin(name: str, password: str):
+    """
+    Creates an administrator, or makes one of an existing account, which gets the new password.
+    An administrator has no empire (userid None) until they want to play.
+    """
+    with lock:
+        accounts = _load()
+        account = accounts.setdefault(name.casefold(), {"name": name, "userid": None})
+        account.update(password=generate_password_hash(password), admin=True)
+        _store(accounts)
+
+def change(name: str, **values):
+    with lock:
+        accounts = _load()
+        accounts[name.casefold()].update(values)
+        _store(accounts)
+
+def change_password(name: str, password: str):
+    change(name, password=generate_password_hash(password))
+
+def stamp(account: dict) -> str:
+    "Changes with the password, so the sessions opened with the previous one are no longer valid"
+    return hashlib.sha256(account["password"].encode()).hexdigest()[:16]
 
 _DUMMY_HASH = generate_password_hash("no such account")
 
-def login(name: str, password: str) -> str:
-    "Returns the USERID, or None if the name or the password are wrong"
+def login(name: str, password: str) -> dict:
+    "Returns the account, or None if the name or the password are wrong"
     account = all_accounts().get(clean_name(name).casefold())
     # Check always something, so the time taken does not tell which names exist
     ok = check_password_hash(account["password"] if account else _DUMMY_HASH, password[:PASSWORD_MAX])
-    return account["userid"] if account and ok else None
+    return account if account and ok else None
 
 class Throttle:
     "Allows each key (an IP address) a number of attempts per period"

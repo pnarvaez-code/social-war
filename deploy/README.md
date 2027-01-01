@@ -33,6 +33,17 @@ o cambiar una contraseña olvidada:
 .venv/bin/python tools/manage_accounts.py set-password <USERID> <nombre de jugador>
 ```
 
+## Administrador
+
+Puede otorgar efectivo, oro, madera, petróleo y acero a cualquier jugador. Se crea una vez (pide la contraseña):
+
+```bash
+.venv/bin/python tools/manage_accounts.py create-admin Administrador
+```
+
+Entra por la página de siempre, con su nombre y contraseña, y llega a `https://TU_DOMINIO/admin`. El jugador recibe lo
+otorgado al entrar o recargar el juego. Si se olvida la contraseña, se repite el comando.
+
 ## Copia de seguridad
 
 Todo lo que importa está en `saves/` (partidas) y `data/` (cuentas y clave de sesión):

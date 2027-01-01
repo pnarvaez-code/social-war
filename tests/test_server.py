@@ -118,7 +118,7 @@ class ServerTest(unittest.TestCase):
         self.send_command(client, userid, [0, "set_quest_var", ["skip_wait", '["100000001",24]'], [0, 0, 0, 0, 0, 0, -24, 0]])
         self.assertNotIn("100000001", save["maps"][0]["questTimes"])
         self.assertEqual(save["playerInfo"]["cash"], 76)
-        self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"])
+        self.assertNotIn("skip_wait", save["maps"][0]["currentQuestVars"] or {})
 
     def test_game_urls_follow_the_address_bar(self):
         client, _ = self.signup("Urls")

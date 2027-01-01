@@ -53,6 +53,10 @@ To move a building, click on it and on **MOVE**, and then on its new place.
 
 All the characters are for sale in **BUILD > Attack**, from the first level: soldiers, vehicles, aircrafts, robots, drones and dragons. Over the store is your last purchase, and what it cost.
 
+### Languages
+
+The game is in English and Spanish: it starts in that of the browser, and the login page and the ☰ menu change it. The translation is in `locale/es.json`, with the original texts at the left. The pictures with letters, such as the news, are only in English.
+
 ### Missions
 
 Each mission can be played every 4 hours, or before by paying some cash: one for each 10 minutes left. The price is `QUEST_SPEEDUP_PRICING` in `config/main.json`: minutes, and cash for them.

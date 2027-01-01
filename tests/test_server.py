@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -380,6 +381,24 @@ class ServerTest(unittest.TestCase):
         info = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
         self.assertEqual(info["playerInfo"]["pid"], userid)
 
+    def test_language(self):
+        client, userid = self.signup("Idioma")
+        def config(language):
+            return client.get(DYNAMIC + "/get_game_config.php", query_string={**self.params(userid), "language": language}, headers=PROXY).json
+        names = [next(item["name"] for item in config(language)["items"] if item["id"] == "1") for language in ("en", "es", "xx")]
+        self.assertEqual(names, ["House I", "Casa I", "House I"])
+        english, spanish = config("en"), config("es")
+        for path in ("items", "levels", "categories"): # Only what can be read
+            self.assertEqual(len(english[path]), len(spanish[path]))
+        self.assertEqual([{**item, "name": ""} for item in english["items"]], [{**item, "name": ""} for item in spanish["items"]])
+
+        spanish = {**PROXY, "Accept-Language": "es-PY"}
+        self.assertIn('"getText": "es.mo"', client.get("/play.html", headers=spanish).get_data(as_text=True))
+        response = client.get("/language/en?next=//evil.example", headers=spanish) # The one chosen wins
+        self.assertEqual(response.headers["Location"], "/")
+        self.assertIn('"getText": ""', client.get("/play.html", headers=spanish).get_data(as_text=True))
+        self.assertEqual(client.get("/locale/xx.mo").status_code, 404)
+
     def test_hd_assets(self):
         client = server.app.test_client()
         picture = client.get("/static/socialwars/images/en/quests/quest-1.jpg")
@@ -420,6 +439,16 @@ class TextsTest(unittest.TestCase):
         self.assertEqual(page.count('<span lang="es">'), page.count('</span><span lang="en">'))
         with open("site/config.js", encoding="utf-8") as f: # The repository is public
             self.assertIn('GAME_URL = "";', f.read())
+
+    def test_game_texts(self):
+        import gettext
+        import languages
+        texts = languages.catalog("es")
+        loaded = gettext.GNUTranslations(io.BytesIO(languages.catalog_mo("es")))
+        codes = re.compile(r"#\d+#|</?[a-zA-Z][^>]*>")
+        for english, spanish in texts.items():
+            self.assertEqual(loaded.gettext(english), spanish)
+            self.assertEqual(sorted(codes.findall(english)), sorted(codes.findall(spanish)), english)
 
     def test_same_texts_in_every_language(self):
         from texts import TEXTS

@@ -359,6 +359,11 @@
     menu.addEventListener("click", (event) => { if (event.target === menu || event.target.closest("[data-close]")) menu.close(); });
     $("sound").onclick = () => setSound($("sound").getAttribute("aria-pressed") !== "true");
     $("fullscreen").onclick = () => { menu.close(); toggleFullscreen().catch(() => {}); };
+    for (const input of document.getElementsByName("language")) input.onchange = () => {
+        document.cookie = `language=${input.value}; path=/; max-age=31536000; samesite=lax`;
+        menu.close();
+        saveAndThen(() => location.reload());
+    };
     $("reload").onclick = () => { menu.close(); saveAndThen(() => location.reload()); };
     $("exit").addEventListener("submit", (event) => { event.preventDefault(); menu.close(); saveAndThen(() => event.target.submit()); });
     for (const input of document.getElementsByName("quality")) input.onchange = () => setQuality(input.value);

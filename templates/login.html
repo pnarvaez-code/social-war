@@ -66,6 +66,11 @@
             {% endif %}
         </div>
 
+        <nav aria-label="{{ t.language }}">
+            {% for code, name in languages.items() %}
+            <a href="/language/{{ code }}?next={{ request.path }}" lang="{{ code }}" {% if code == t.lang %}aria-current="true"{% endif %}>{{ name }}</a>
+            {% endfor %}
+        </nav>
         <footer>{{ t.credits }} · {{ version }}</footer>
     </main>
 </body>

@@ -50,7 +50,8 @@ import battles
 import grants
 from command import command
 from engine import timestamp_now
-from texts import get_texts
+import languages
+from texts import get_language, get_texts
 from version import version_name
 from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, STUB_DIR, TEMPLATES_DIR
 from constants import Quests
@@ -171,6 +172,10 @@ def gzipped_file(path: str, mtime: float) -> bytes:
     with open(path, "rb") as f:
         return gzip.compress(f.read(), 6)
 
+@app.context_processor
+def page_variables():
+    return {"languages": languages.LANGUAGES}
+
 @app.after_request
 def finish_response(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -244,6 +249,14 @@ def new():
     if USERID is None:
         return login_page("error_taken", 409)
     return enter(USERID)
+
+@app.route("/language/<language>")
+def choose_language(language):
+    page = request.args.get("next")
+    response = redirect(page if page in ("/", "/new.html") else "/")
+    if language in languages.LANGUAGES:
+        response.set_cookie("language", language, max_age=60 * 60 * 24 * 365, samesite="Lax")
+    return response
 
 @app.route("/logout", methods=['POST'])
 def logout():
@@ -331,7 +344,7 @@ def play():
     print("[PLAY] USERID:", USERID)
     url = PUBLIC_URL or request.host_url.rstrip("/")
     static_url = url + __STATIC_ROOT
-    t = get_texts(request)
+    language, t = get_language(request), get_texts(request)
     game = {
         "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}?v={client_version()}",
         "parameters": {
@@ -341,7 +354,8 @@ def play():
             "skiphash12341": "notnull",
             "fb_sig_user": USERID,
             "user_key": "123456789",
-            "language": "en",
+            "language": language,
+            "getText": "" if language == languages.DEFAULT else f"{language}.mo", # The game adds /locale/
             "accessToken": "none",
             "sex": "m",
             "lastLoggedIn": "1349266517",
@@ -359,6 +373,15 @@ def play():
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "version": version_name})
+
+@app.route("/locale/<language>.mo")
+def game_texts(language):
+    if language not in languages.LANGUAGES:
+        return ("", 404)
+    response = Response(languages.catalog_mo(language), mimetype="application/octet-stream")
+    response.headers["Cache-Control"] = "no-cache"
+    response.add_etag()
+    return response.make_conditional(request)
 
 @app.route("/crossdomain.xml")
 def crossdomain():
@@ -445,7 +468,7 @@ def get_game_config_response():
 
     # print(f"get_game_config: USERID: {USERID}. --", request.values)
     print(f"[CONFIG] USERID {USERID}.")
-    return Response(get_game_config_json(), mimetype="application/json")
+    return Response(get_game_config_json(language), mimetype="application/json")
 
 @app.route(__DYNAMIC_ROOT + "/get_player_info.php", methods=['POST'])
 @player_required

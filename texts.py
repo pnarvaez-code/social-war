@@ -1,4 +1,6 @@
-"Texts of the pages around the game (the game itself is only in English)"
+"Texts of the pages around the game. Those of the game are in locale/"
+
+from languages import DEFAULT, LANGUAGES
 
 TEXTS = {
     "en": {
@@ -28,6 +30,7 @@ TEXTS = {
         "credits": "Preservation project by the Social Warriors team",
         "loading": "Loading the battlefield…",
         "loading_slow": "The first time takes a little longer.",
+        "language": "Language",
         "menu": "Menu",
         "resume": "Back to the game",
         "fullscreen": "Full screen",
@@ -117,6 +120,7 @@ TEXTS = {
         "credits": "Proyecto de preservación del equipo Social Warriors",
         "loading": "Cargando el campo de batalla…",
         "loading_slow": "La primera vez tarda un poco más.",
+        "language": "Idioma",
         "menu": "Menú",
         "resume": "Volver al juego",
         "fullscreen": "Pantalla completa",
@@ -131,7 +135,7 @@ TEXTS = {
         "exit": "Guardar y salir",
         "help": "Cómo se juega",
         "help_touch": "Toca para seleccionar. Arrastra para mover el mapa. Pellizca para hacer zoom.",
-        "help_attack": "Desde el nivel 8 puedes atacar a otros jugadores: pulsa World, o su foto en la barra de amigos.",
+        "help_attack": "Desde el nivel 8 puedes atacar a otros jugadores: pulsa MUNDO, o su foto en la barra de amigos.",
         "help_mouse": "Haz clic para seleccionar. Arrastra para mover el mapa. Gira la rueda del ratón para acercar o alejar donde apuntas.",
         "install_ios": "Para pantalla completa en iPhone: Compartir → Añadir a pantalla de inicio.",
         "rotate": "Gira el teléfono para ver más.",
@@ -181,5 +185,10 @@ TEXTS = {
     },
 }
 
+def get_language(request) -> str:
+    "The one chosen in the page, or that of the browser"
+    chosen = request.cookies.get("language")
+    return chosen if chosen in LANGUAGES else request.accept_languages.best_match(list(LANGUAGES)) or DEFAULT
+
 def get_texts(request) -> dict:
-    return TEXTS[request.accept_languages.best_match(list(TEXTS)) or "en"]
+    return TEXTS[get_language(request)]

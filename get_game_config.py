@@ -4,6 +4,7 @@ import jsonpatch
 import time
 import datetime
 
+from languages import DEFAULT, known, translate_config
 from bundle import ASSETS_DIR, MODS_DIR, CONFIG_DIR, CONFIG_PATCH_DIR
 
 __game_config = json.load(open(os.path.join(CONFIG_DIR, "main.json"), 'r', encoding='utf-8'))
@@ -134,17 +135,18 @@ def get_game_config() -> dict:
     make_dynamic(__game_config)
     return __game_config
 
-__game_config_json = (None, None)
+__game_config_json = {}
 
-def get_game_config_json() -> bytes:
-    "Same as get_game_config but serialized, which is slow and seldom changes"
-    global __game_config_json
+def get_game_config_json(language: str = DEFAULT) -> bytes:
+    "Same as get_game_config but translated and serialized, which is slow and seldom changes"
+    language = known(language)
     config = get_game_config()
     # The darts dates are the only dynamic part
     version = [game["start_date"] for game in config.get("darts_items", [])]
-    if __game_config_json[0] != version:
-        __game_config_json = (version, json.dumps(config, separators=(",", ":"), sort_keys=True).encode())
-    return __game_config_json[1]
+    if __game_config_json.get(language, (None,))[0] != version:
+        text = json.dumps(translate_config(config, language), separators=(",", ":"), sort_keys=True)
+        __game_config_json[language] = (version, text.encode())
+    return __game_config_json[language][1]
 
 def game_config() -> dict:
     return get_game_config()

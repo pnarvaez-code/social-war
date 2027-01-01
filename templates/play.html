@@ -45,6 +45,14 @@
                 </div>
                 <small>{{ t.quality_hint }}</small>
             </fieldset>
+            <fieldset>
+                <legend>{{ t.language }}</legend>
+                <div class="segments">
+                    {% for code, name in languages.items() %}
+                    <label><input type="radio" name="language" value="{{ code }}" {{ "checked" if code == t.lang }}><span lang="{{ code }}">{{ name }}</span></label>
+                    {% endfor %}
+                </div>
+            </fieldset>
             <section>
                 <h2>{{ t.help }}</h2>
                 <p class="only-touch">{{ t.help_touch }}</p>

@@ -27,11 +27,18 @@ form .button { margin-top: 12px; }
 .saves button { display: flex; justify-content: space-between; gap: 12px; min-height: 48px; padding: 10px 14px; border: 2px solid var(--olive-300); border-radius: 10px; background: #fff; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .saves button:hover { border-color: var(--blue); }
 .saves span { color: #55602d; white-space: nowrap; }
+nav { display: flex; border-radius: 10px; overflow: hidden; background: #1b2408cc; }
+nav a { display: grid; place-items: center; min-height: 44px; padding: 0 16px; color: #fff; font-weight: 700; text-decoration: none; }
+nav a[aria-current] { background: var(--yellow); color: var(--ink); }
+nav a:focus-visible { outline-offset: -4px; }
 footer { font-size: .8rem; text-align: center; text-shadow: 0 1px 3px #000; }
 
 /* Phone held sideways */
 @media (max-height: 560px) and (orientation: landscape) {
     main { grid-template-columns: minmax(0, 1fr) minmax(0, 400px); align-items: center; gap: 8px 28px; }
+    .panel { grid-area: 1 / 2 / span 2; }
+    header { align-self: end; }
+    nav { align-self: start; }
     footer { grid-column: 1 / -1; }
     .panel { padding: 14px 18px; }
     h1 img { width: min(260px, 100%); }

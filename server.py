@@ -45,6 +45,7 @@ from flask.sessions import SecureCookieSessionInterface
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import safe_join
 import accounts
+import grants
 from command import command
 from engine import timestamp_now
 from texts import get_texts
@@ -112,6 +113,23 @@ def current_player() -> str:
     USERID = session.get("USERID")
     return USERID if USERID in all_saves_userid() else None
 
+def current_admin() -> dict:
+    "Account of the administrator who is logged in, or None"
+    account = accounts.all_accounts().get(session.get("ADMIN"))
+    if account and account.get("admin") and session.get("ADMIN_STAMP") == accounts.stamp(account):
+        return account
+    return None
+
+def enter_admin(account: dict):
+    session.clear()
+    session.permanent = True
+    session["ADMIN"] = account["name"].casefold()
+    session["ADMIN_STAMP"] = accounts.stamp(account)
+    if account["userid"]:
+        session["USERID"] = account["userid"]
+    print("[LOGIN] ADMIN:", account["name"])
+    return redirect("/admin")
+
 def player_required(route):
     "For the requests of the game: a player can only act on their own empire"
     @functools.wraps(route)
@@ -130,10 +148,11 @@ def enter(USERID: str):
     return redirect("/play.html")
 
 def login_page(error: str = None, status: int = 200):
-    local = is_local()
+    # An administrator always needs the password
+    local = is_local() and request.path != "/admin"
     USERID = current_player()
     return render_template("login.html",
-        t=get_texts(request), error=error, local=local,
+        t=get_texts(request), error=error, local=local, admin=current_admin(),
         saves_info=all_saves_info() if local else [],
         player=save_info(USERID) if USERID else None,
         name=request.form.get("name", ""), signup=request.path == "/new.html",
@@ -188,7 +207,12 @@ def login():
         return enter(request.form["USERID"])
     if not login_throttle.allow(request.remote_addr):
         return login_page("error_throttle", 429)
-    USERID = accounts.login(request.form.get("name", ""), request.form.get("password", ""))
+    account = accounts.login(request.form.get("name", ""), request.form.get("password", ""))
+    if account and account.get("admin"):
+        response = enter_admin(account)
+        session["WEAK_PASSWORD"] = accounts.clean_name(request.form["password"]).casefold() == account["name"].casefold()
+        return response
+    USERID = account["userid"] if account else None
     if USERID not in all_saves_userid():
         return login_page("error_login", 401)
     return enter(USERID)
@@ -217,6 +241,78 @@ def new():
 def logout():
     session.clear()
     return redirect("/")
+
+## ADMINISTRATION
+
+def admin_page(message: str = None, error: str = None, status: int = 200, **values):
+    with saves_lock:
+        owners = {a["userid"]: a["name"] for a in accounts.all_accounts().values() if a["userid"]}
+        players = [{**save, "account": owners.get(save["userid"]), "balance": grants.balance(save["userid"])} for save in all_saves_info()]
+    players.sort(key=lambda player: player["name"].casefold())
+    return render_template("admin.html",
+        t=get_texts(request), admin=current_admin(), players=players, resources=grants.RESOURCES, max_amount=grants.MAX_AMOUNT,
+        weak=session.get("WEAK_PASSWORD"), message=message, error=error, limits=accounts, version=version_name, **values), status
+
+def admin_required(route):
+    @functools.wraps(route)
+    def wrapper(*args, **kwargs):
+        if current_admin() is None:
+            return login_page(None, 401)
+        return route(*args, **kwargs)
+    return wrapper
+
+@app.route("/admin")
+@admin_required
+def admin():
+    done = session.pop("ADMIN_DONE", None)
+    return admin_page(message=done)
+
+@app.route("/admin/grant", methods=['POST'])
+@admin_required
+def admin_grant():
+    USERID = request.form.get("USERID")
+    if USERID not in all_saves_userid():
+        return admin_page(error="admin_no_player", status=404)
+    try:
+        amounts = grants.parse(request.form)
+    except ValueError:
+        return admin_page(error="admin_bad_amount", status=400)
+    if not amounts:
+        return admin_page(error="admin_no_amount", status=400)
+    grants.add(USERID, amounts)
+    print(f"[GRANT] {current_admin()['name']} gives {amounts} to USERID {USERID}")
+    session["ADMIN_DONE"] = {"name": save_info(USERID)["name"], "amounts": amounts}
+    return redirect("/admin")
+
+@app.route("/admin/password", methods=['POST'])
+@admin_required
+def admin_password():
+    account = current_admin()
+    password = request.form.get("password", "")
+    if not login_throttle.allow(request.remote_addr):
+        return admin_page(error="error_throttle", status=429)
+    if not accounts.login(account["name"], request.form.get("current", "")):
+        return admin_page(error="admin_wrong_password", status=401)
+    if accounts.check_new(account["name"], password):
+        return admin_page(error="error_password", status=400)
+    if accounts.clean_name(password).casefold() == account["name"].casefold():
+        return admin_page(error="admin_weak_password", status=400)
+    accounts.change_password(account["name"], password)
+    enter_admin(accounts.all_accounts()[account["name"].casefold()])
+    session["ADMIN_DONE"] = {"password": True}
+    return redirect("/admin")
+
+@app.route("/admin/play", methods=['POST'])
+@admin_required
+def admin_play():
+    "The administrator also gets an empire, the first time they want to play"
+    account = current_admin()
+    USERID = account["userid"]
+    if USERID not in all_saves_userid():
+        USERID = new_village(account["name"])
+        accounts.change(account["name"], userid=USERID)
+    session["USERID"] = USERID
+    return redirect("/play.html")
 
 @app.route("/play.html")
 def play():

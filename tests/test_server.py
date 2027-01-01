@@ -117,6 +117,72 @@ class ServerTest(unittest.TestCase):
         for flag in ("Secure", "HttpOnly", "SameSite=Lax"):
             self.assertIn(flag, cookie)
 
+    def admin(self, name="Jefatura", password="secret1"):
+        accounts.set_admin(name, password)
+        client = server.app.test_client()
+        response = client.post("/", data={"name": name, "password": password}, headers=PROXY)
+        self.assertEqual(response.headers["Location"], "/admin")
+        return client
+
+    def grant(self, client, userid, **amounts):
+        return client.post("/admin/grant", data={"USERID": userid, **amounts}, headers=PROXY).status_code
+
+    def test_grant(self):
+        player, userid = self.signup("Recluta")
+        admin = self.admin()
+        before = player.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
+        self.assertEqual(self.grant(admin, userid, cash="100", gold="5000", wood="", oil="-999999", steel="7"), 302)
+        self.assertEqual(self.grant(admin, userid, cash="50"), 302)
+        self.assertIn("+150", admin.get("/admin", headers=PROXY).get_data(as_text=True))
+        # The game that was open insists on the old amounts, but the grant is not lost
+        self.send_command(player, userid, [0, "flash_debug", [5, 0, 4, 2000, 2000, 2000, 2000], [0] * 8])
+        sessions.load_saves() # Neither by a restart
+        for _ in range(2): # Received only once
+            after = player.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).json
+            self.assertEqual(after["playerInfo"]["cash"], before["playerInfo"]["cash"] + 150)
+            self.assertEqual([after["map"][r] for r in ("gold", "wood", "oil", "steel")], [7000, 2000, 0, 2007])
+
+    def test_grant_errors(self):
+        _, userid = self.signup("Cabo")
+        admin = self.admin()
+        for amounts in ({}, {"cash": "0"}, {"cash": "1.5"}, {"cash": "abc"}, {"gold": "1000000000"}, {"cash": "5", "gold": "x"}):
+            self.assertEqual(self.grant(admin, userid, **amounts), 400)
+        self.assertEqual(self.grant(admin, "nobody", cash="5"), 404)
+        self.assertNotIn("pendingGrant", sessions.session(userid))
+
+    def test_only_administrators(self):
+        player, userid = self.signup("Curioso")
+        for client in (player, server.app.test_client()):
+            self.assertEqual(client.get("/admin", headers=PROXY).status_code, 401)
+            self.assertEqual(self.grant(client, userid, cash="5"), 401)
+            self.assertEqual(client.post("/admin/play", headers=PROXY).status_code, 401)
+            self.assertEqual(client.post("/admin/password", data={"current": "secret1", "password": "secret2"}, headers=PROXY).status_code, 401)
+        # Not even at the computer of the server
+        self.assertEqual(server.app.test_client().get("/admin").status_code, 401)
+        self.assertNotIn("pendingGrant", sessions.session(userid))
+
+    def test_admin_password(self):
+        admin, other = self.admin("Mando", "mando mando"), self.admin("Mando", "Mando1")
+        self.assertEqual(admin.get("/admin", headers=PROXY).status_code, 401) # The password changed
+        accounts.set_admin("Mando", "MANDO")
+        other = self.admin("Mando", "MANDO ")
+        page = other.get("/admin", headers=PROXY).get_data(as_text=True)
+        self.assertIn('class="warning"', page)
+        change = lambda current, new: other.post("/admin/password", data={"current": current, "password": new}, headers=PROXY).status_code
+        self.assertEqual([change("bad", "secret9"), change("MANDO ", "mando"), change("MANDO ", "secret9")], [401, 400, 302])
+        self.assertNotIn('class="warning"', other.get("/admin", headers=PROXY).get_data(as_text=True))
+
+    def test_admin_can_play(self):
+        admin = self.admin("Capitana")
+        for _ in range(2):
+            self.assertEqual(admin.post("/admin/play", headers=PROXY).headers["Location"], "/play.html")
+            self.assertEqual(admin.get("/play.html", headers=PROXY).status_code, 200)
+        self.assertEqual([s["name"] for s in sessions.all_saves_info()].count("Capitana"), 1)
+        userid = accounts.all_accounts()["capitana"]["userid"]
+        self.assertEqual(self.grant(admin, userid, cash="5"), 302)
+        accounts.set_password("Capitana", "secret3", userid)
+        self.assertTrue(accounts.all_accounts()["capitana"]["admin"])
+
     def test_login_throttle(self):
         client = server.app.test_client()
         codes = [client.post("/", data={"name": "nobody", "password": "x"}, headers=PROXY).status_code for _ in range(11)]

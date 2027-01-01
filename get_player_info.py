@@ -1,5 +1,6 @@
 from sessions import session, neighbors, neighbor_session
 from engine import timestamp_now, reset_stuff
+from grants import deliver
 
 def get_player_info(USERID):
     # Update last logged in
@@ -7,6 +8,8 @@ def get_player_info(USERID):
     session(USERID)["playerInfo"]["last_logged_in"] = ts_now
     # Reset things as some things are taken care of by the server side
     reset_stuff(session(USERID))
+    # What an administrator gave them
+    deliver(USERID)
     # player
     player_info = {
         "result": "ok",

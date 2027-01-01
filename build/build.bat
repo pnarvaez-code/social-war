@@ -23,6 +23,8 @@ pyinstaller ^
  --noconfirm ^
  --runtime-hook=".\path_bundle.py" ^
  --add-data "..\..\assets;assets" ^
+ --add-data "..\..\assets_hd;assets_hd" ^
+ --add-data "..\..\client;client" ^
  --add-data "..\..\config;config" ^
  --add-data "..\..\stub;stub" ^
  --add-data "..\..\templates;templates" ^

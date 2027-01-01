@@ -1,72 +1,71 @@
 <!DOCTYPE html>
-<html lang="en">
-    <head>
-        <!-- Meta -->
-        <meta charset="utf-8"/>
-        <!-- Title and Icon -->
-        <title>Social Wars</title>
-        <link rel="shortcut icon" href="img/icon.png"/>
-	    <link rel="icon" type="image/gif" href="img/icon.png"/>
-        <!-- CSS -->
-		<link rel="stylesheet" href="css/facebook.css"/>
-    </head>
-    <body class="ego_wide canvas center_fixed_width_app fbx UIPage_LoggedOut liquid hideBanner Locale_en_US" style="position: absolute; top: 45%; left: 50%; transform: translate(-50%, -50%); overflow: auto;">
-        <center>
-            <img src="img/logo.png" style="width: 200px;"/>
-            <p>By the Social Warriors team ~ {{version}}</p>
-        </center>
-		<div class="mvl ptm uiInterstitial canvas_error_page uiInterstitialLarge uiBoxWhite">
-			<!-- LOGIN CONTENT -->
-            <div class="phl ptm uiInterstitialContent" style="overflow: auto; display: inblock;">
-				<br>
-				<div style="margin-left:20px; font-size:13px; float: left;">
-                    {% if saves_info %}
-                    <form method="post">
-                        <!-- VILLAGE SELECTION -->
-                        <b>Select an Empire</b>
-                        <br><br>
-                        <div style="float: left; margin-right: 4px;">
-                            <img src="img/worker.png" style="height: 27px; margin-top: 0px;">
-                        </div>
-                        <div style="float: left">
-                            <select id="USERID" name="USERID" style="height: 27px; min-width: 330px;" required>
-                                {% for save in saves_info %}
-                                <option value="{{save.userid}}" title="{{save.userid}}">{{save.name}} ~ level {{save.level}} ({{save.xp}} xp)</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-                        <br><br>
-                        <br>
-                        <!-- RELEASE SELECTION -->
-                        <b>Game Version</b>
-                        <br><br>
-                        <div style="overflow: auto; display: inblock;">
-                            <div style="float: left">
-                                <div style="float: left; margin-right: 4px;">
-                                    <img src="img/world.png" style="height: 27px; margin-top: 0px;">
-                                </div>
-                                <div style="float: left">
-                                    <select id="GAMEVERSION" name="GAMEVERSION" style="height: 24px;" required>
-                                        <option value="Basesec_1.5.4.swf" title="1.5.4">1.5.4 (Latest)</option>
-                                    </select>
-                                </div>
-                                <br><br>
-                            </div>
-                            <div style="float: right;">
-                                <button type="submit" style="font-size:14px; height: 25px">Log in</button>
-                            </div>
-                        </div>
-                    </form>
-                    <br>
-                    <!-- NEW VILLAGE -->
-                    <p style="font-size:13px; display: inline;">Or </p>
-                    {% endif %}
-                    <p style="font-size:13px; display: inline;">
-                        <b><a href="/new.html">Create a new Empire</a></b>
-                    </p>
-                    <br><br>
-                </div>
-            </div>
+<html lang="{{ t.lang }}">
+<head>
+    <meta charset="utf-8">
+    <title>Social Wars</title>
+    <meta name="description" content="{{ t.tagline }}">
+    {% include "head.html" %}
+    <link rel="stylesheet" href="/client/login.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1><img src="/img/logo.png" alt="Social Wars" width="697" height="412"></h1>
+            <p>{{ t.tagline }}</p>
+        </header>
+
+        <div class="panel">
+            {% if error %}<p class="error" role="alert">{{ t[error] }}</p>{% endif %}
+
+            {% if player and not error and not signup %}
+            <section>
+                <a class="button primary" href="/play.html">{{ t.continue_as }} {{ player.name }}</a>
+                <form method="post" action="/logout" class="switch"><button type="submit">{{ t.log_out }}</button></form>
+            </section>
+
+            {% elif signup %}
+            <section>
+                <h2>{{ t.new_title }}</h2>
+                <form method="post" action="/new.html">
+                    <label for="name">{{ t.name }}</label>
+                    <input id="name" name="name" value="{{ name }}" required minlength="{{ limits.NAME_MIN }}" maxlength="{{ limits.NAME_MAX }}" autocomplete="username" autocapitalize="words" spellcheck="false">
+                    <label for="password">{{ t.password }}{% if local %} <em>({{ t.optional }})</em>{% endif %}</label>
+                    <input id="password" name="password" type="password" {% if not local %}required{% endif %} minlength="{{ limits.PASSWORD_MIN }}" maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="new-password" aria-describedby="hint">
+                    <small id="hint">{{ t.password_optional if local else t.password_hint }}</small>
+                    <button class="button primary" type="submit">{{ t.create }}</button>
+                </form>
+                {% if not local or saves_info %}<p class="switch"><a href="/">{{ t.have_account }}</a></p>{% endif %}
+            </section>
+
+            {% elif local %}
+            <section>
+                {% if saves_info %}
+                <h2>{{ t.pick_title }}</h2>
+                <form method="post" action="/" class="saves">
+                    {% for save in saves_info %}
+                    <button type="submit" name="USERID" value="{{ save.userid }}"><strong>{{ save.name }}</strong> <span>{{ t.level }} {{ save.level }}</span></button>
+                    {% endfor %}
+                </form>
+                {% endif %}
+                <a class="button {{ '' if saves_info else 'primary' }}" href="/new.html">{{ t.new_title }}</a>
+            </section>
+
+            {% else %}
+            <section>
+                <h2>{{ t.log_in_title }}</h2>
+                <form method="post" action="/">
+                    <label for="name">{{ t.name }}</label>
+                    <input id="name" name="name" value="{{ name }}" required maxlength="{{ limits.NAME_MAX }}" autocomplete="username" autocapitalize="words" spellcheck="false">
+                    <label for="password">{{ t.password }}</label>
+                    <input id="password" name="password" type="password" required maxlength="{{ limits.PASSWORD_MAX }}" autocomplete="current-password">
+                    <button class="button primary" type="submit">{{ t.log_in }}</button>
+                </form>
+                <p class="switch"><a href="/new.html">{{ t.no_account }}</a></p>
+            </section>
+            {% endif %}
         </div>
-    </body>
+
+        <footer>{{ t.credits }} · {{ version }}</footer>
+    </main>
+</body>
 </html>

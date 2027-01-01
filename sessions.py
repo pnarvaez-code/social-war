@@ -2,8 +2,7 @@ import json
 import os
 import copy
 import uuid
-import random
-from flask import session
+import threading
 
 from version import version_code
 from engine import timestamp_now
@@ -27,6 +26,12 @@ __saves = {}  # ALL saved villages
     "USERID_2": {...}
 }'''
 
+# Held while a save is being read from or written to, either in memory or on disk
+lock = threading.RLock()
+
+# More neighbors than this make the friends bar (and the loading time) unmanageable
+MAX_PLAYER_NEIGHBORS = 50
+
 __initial_village = json.load(open(os.path.join(VILLAGES_DIR, "initial.json")))
 
 # Load saved villages
@@ -34,37 +39,43 @@ __initial_village = json.load(open(os.path.join(VILLAGES_DIR, "initial.json")))
 def load_saves():
     global __saves
 
-    # Empty in memory
-    __saves = {}
-
     # Saves dir check
     if not os.path.exists(SAVES_DIR):
         try:
             print(f"Creating '{SAVES_DIR}' folder...")
             os.mkdir(SAVES_DIR)
-        except:
+        except OSError:
             print(f"Could not create '{SAVES_DIR}' folder.")
             exit(1)
     if not os.path.isdir(SAVES_DIR):
         print(f"'{SAVES_DIR}' is not a folder... Move the file somewhere else.")
         exit(1)
 
-    # Saves in /saves
-    for file in os.listdir(SAVES_DIR):
-        print(f" * Loading SAVE: village at {file}... ", end='')
-        try:
-            save = json.load(open(os.path.join(SAVES_DIR, file)))
-        except json.decoder.JSONDecodeError as e:
-            print("Corrupted JSON.")
-            continue
-        if not is_valid_village(save):
-            print("Invalid Save")
-            continue
-        USERID = save["playerInfo"]["pid"]
-        print("PLAYER USERID:", USERID)
-        __saves[str(USERID)] = save
-        modified = migrate_loaded_save(save) # check save version for migration
-        if modified:
+    with lock:
+        # Loaded apart, so nobody ever sees a half empty list of saves
+        saves = {}
+        migrated = []
+        # Saves in /saves
+        for file in os.listdir(SAVES_DIR):
+            if not file.endswith(".json"):
+                continue
+            print(f" * Loading SAVE: village at {file}... ", end='')
+            try:
+                with open(os.path.join(SAVES_DIR, file), encoding="utf-8") as f:
+                    save = json.load(f)
+            except ValueError:
+                print("Corrupted JSON.")
+                continue
+            if not is_valid_village(save):
+                print("Invalid Save")
+                continue
+            USERID = str(save["playerInfo"]["pid"])
+            print("PLAYER USERID:", USERID)
+            saves[USERID] = save
+            if migrate_loaded_save(save): # check save version for migration
+                migrated.append(USERID)
+        __saves = saves
+        for USERID in migrated:
             save_session(USERID)
 
 def load_static_villages():
@@ -107,7 +118,7 @@ def load_quests():
 
 # New village
 
-def new_village() -> str:
+def new_village(name: str = None) -> str:
     # Generate USERID
     USERID: str = str(uuid.uuid4())
     assert USERID not in all_userid()
@@ -116,15 +127,18 @@ def new_village() -> str:
     # Custom values
     village["version"] = None # Do not set version, migrate_loaded_save() does it
     village["playerInfo"]["pid"] = USERID
+    if name:
+        village["playerInfo"]["name"] = name
     village["maps"][0]["timestamp"] = timestamp_now()
     # Make sure that the game will initialize targets by calling darts_reset
     village["privateState"]["timeStampDartsReset"] = 0
     # Migrate it if needed
     migrate_loaded_save(village)
-    # Memory saves
-    __saves[USERID] = village
-    # Generate save file
-    save_session(USERID)
+    with lock:
+        # Memory saves
+        __saves[USERID] = village
+        # Generate save file
+        save_session(USERID)
     print("Done.")
     return USERID
 
@@ -165,6 +179,12 @@ def neighbor_session(USERID: str) -> dict:
     if USERID in __villages:
         return __villages[USERID]
 
+def player_neighbors(USERID: str) -> list:
+    "Returns the villages of the other players, those who played last go first"
+    others = [vill for key, vill in list(__saves.items()) if key != USERID]
+    others.sort(key=lambda vill: vill["playerInfo"].get("last_logged_in") or 0, reverse=True)
+    return others[:MAX_PLAYER_NEIGHBORS]
+
 def fb_friends_str(USERID: str) -> list:
     friends = []
     # static villages
@@ -178,10 +198,7 @@ def fb_friends_str(USERID: str) -> list:
         frie["pic_square"] = vill["playerInfo"]["pic"]
         friends += [frie]
     # other players
-    for key in __saves:
-        vill = __saves[key]
-        if vill["playerInfo"]["pid"] == USERID:
-            continue
+    for vill in player_neighbors(USERID):
         frie = {}
         frie["uid"] = vill["playerInfo"]["pid"]
         frie["pic_square"] = vill["playerInfo"]["pic"]
@@ -206,10 +223,7 @@ def neighbors(USERID: str):
         neigh["steel"] = vill["maps"][0]["steel"]
         neighbors += [neigh]
     # other players
-    for key in __saves:
-        vill = __saves[key]
-        if vill["playerInfo"]["pid"] == USERID:
-            continue
+    for vill in player_neighbors(USERID):
         neigh = json.loads(json.dumps(vill["playerInfo"])) # Stop clogging up playerInfo when just wanting to send some data from save from a neighbour
         neigh["xp"] = vill["maps"][0]["xp"]
         neigh["level"] = vill["maps"][0]["level"]
@@ -241,15 +255,15 @@ def is_valid_village(save: dict):
 
 # Persistency
 
-def backup_session(USERID: str):
-    # TODO 
-    return
-
 def save_session(USERID: str):
-    # TODO 
     file = f"{USERID}.save.json"
+    path = os.path.join(SAVES_DIR, file)
     print(f" * Saving village at {file}... ", end='')
-    village = session(USERID)
-    with open(os.path.join(SAVES_DIR, file), 'w') as f:
-        json.dump(village, f, indent=4)
+    with lock:
+        # Write apart and replace, so a crash or a full disk never leaves a broken save
+        with open(path + ".tmp", 'w', encoding="utf-8") as f:
+            json.dump(session(USERID), f, indent=4)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
     print("Done.")

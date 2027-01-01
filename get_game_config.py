@@ -90,6 +90,18 @@ def get_game_config() -> dict:
     make_dynamic(__game_config)
     return __game_config
 
+__game_config_json = (None, None)
+
+def get_game_config_json() -> bytes:
+    "Same as get_game_config but serialized, which is slow and seldom changes"
+    global __game_config_json
+    config = get_game_config()
+    # The darts dates are the only dynamic part
+    version = [game["start_date"] for game in config.get("darts_items", [])]
+    if __game_config_json[0] != version:
+        __game_config_json = (version, json.dumps(config, separators=(",", ":"), sort_keys=True).encode())
+    return __game_config_json[1]
+
 def game_config() -> dict:
     return get_game_config()
 

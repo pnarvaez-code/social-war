@@ -1,0 +1,20 @@
+/* Colors taken from the interface of the game */
+:root {
+    --olive-900: #1b2408; --olive-700: #3d4a0c; --olive-500: #6b7a14; --olive-300: #a9b84a;
+    --paper: #fbf9ee; --ink: #20260f; --blue: #17738c; --blue-dark: #0d4355; --yellow: #ffcf33; --red: #b3211b;
+    font-family: "Arial Rounded MT Bold", ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", Roboto, Arial, sans-serif;
+    color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--olive-900); color: var(--paper); -webkit-text-size-adjust: 100%; }
+[hidden] { display: none !important; }
+.button {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; padding: 10px 18px;
+    border: 2px solid #fff; border-radius: 10px; background: linear-gradient(#5f6c17, #46520f); color: #fff;
+    font: inherit; font-weight: 700; text-align: center; text-decoration: none; cursor: pointer;
+    box-shadow: 0 0 0 2px var(--olive-900); touch-action: manipulation;
+}
+.button.primary { background: linear-gradient(#2590ab 0 48%, var(--blue) 52%, var(--blue-dark)); font-size: 1.15rem; }
+.button:hover { filter: brightness(1.12); }
+.button:active { transform: translateY(1px); }
+:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }

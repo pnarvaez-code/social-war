@@ -2,7 +2,7 @@
 	"playerInfo": {
 		"pid": "Kiriakos",
 		"name": "Kiriakos 96d",
-		"pic": "https://github.com/AcidCaos/socialwarriors/blob/main/templates/avatars/kiriakos.png?raw=true",
+		"pic": "/avatars/kiriakos.png",
 		"cash": 27,
 		"completed_tutorial": 1,
 		"default_map": 0,

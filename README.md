@@ -74,6 +74,8 @@ Whoever loses gives up to 35% of their gold and one of every 20 soldiers that fe
 
 Whoever does not play on the server itself needs a name and a password. See `tools/manage_accounts.py` to give them to an existing empire.
 
+Players can also enter, and recover a forgotten password, with the Google account they have linked, once the server is [registered in Google](deploy/README.md).
+
 An administrator, created with `python tools/manage_accounts.py create-admin <name>`, can give cash and resources to the players at `/admin`.
 
 ### The page of the project

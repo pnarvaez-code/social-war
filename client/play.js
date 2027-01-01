@@ -365,7 +365,7 @@
         saveAndThen(() => location.reload());
     };
     $("reload").onclick = () => { menu.close(); saveAndThen(() => location.reload()); };
-    $("exit").addEventListener("submit", (event) => { event.preventDefault(); menu.close(); saveAndThen(() => event.target.submit()); });
+    for (const form of menu.querySelectorAll("form")) form.onsubmit = (event) => { event.preventDefault(); menu.close(); saveAndThen(() => form.submit()); };
     for (const input of document.getElementsByName("quality")) input.onchange = () => setQuality(input.value);
 
     const standalone = navigator.standalone || matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;

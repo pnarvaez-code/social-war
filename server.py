@@ -47,6 +47,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import safe_join
 import accounts
 import battles
+import google
 import grants
 from command import command
 from engine import timestamp_now
@@ -101,6 +102,7 @@ print (" [+] Configuring server routes...")
 # HELPERS #
 ###########
 
+google_throttle = accounts.Throttle(attempts=20, seconds=60 * 5)
 login_throttle = accounts.Throttle(attempts=10, seconds=60 * 5)
 signup_throttle = accounts.Throttle(attempts=5, seconds=60 * 60)
 
@@ -114,7 +116,17 @@ def is_local() -> bool:
 def current_player() -> str:
     "USERID of who is logged in, or None"
     USERID = session.get("USERID")
-    return USERID if USERID in all_saves_userid() else None
+    if USERID not in all_saves_userid():
+        return None
+    if "STAMP" in session: # Whoever was inside with a previous password goes out
+        account = accounts.by_userid(USERID)
+        if account and accounts.stamp(account) != session["STAMP"]:
+            return None
+    return USERID
+
+def current_account() -> dict:
+    "Account of who is logged in. None also for who plays at this computer without one"
+    return current_admin() or accounts.by_userid(current_player())
 
 def current_admin() -> dict:
     "Account of the administrator who is logged in, or None"
@@ -153,6 +165,9 @@ def enter(USERID: str):
     session.clear()
     session.permanent = True
     session["USERID"] = USERID
+    account = accounts.by_userid(USERID)
+    if account:
+        session["STAMP"] = accounts.stamp(account)
     print("[LOGIN] USERID:", USERID)
     return redirect("/play.html")
 
@@ -164,6 +179,8 @@ def login_page(error: str = None, status: int = 200):
         t=get_texts(request), error=error, local=local, admin=current_admin(),
         saves_info=all_saves_info() if local else [],
         player=save_info(USERID) if USERID else None,
+        google=google.config() is not None, account=current_account(), notice=session.pop("NOTICE", None),
+        recovering=recovering() if request.path == "/recover" else None,
         name=request.form.get("name", ""), signup=request.path == "/new.html",
         limits=accounts, version=version_name), status
 
@@ -248,7 +265,8 @@ def new():
     USERID = accounts.create(name, password, lambda: new_village(name))
     if USERID is None:
         return login_page("error_taken", 409)
-    return enter(USERID)
+    response = enter(USERID)
+    return ask_google("link") if request.form.get("google") and google.config() else response
 
 @app.route("/language/<language>")
 def choose_language(language):
@@ -262,6 +280,79 @@ def choose_language(language):
 def logout():
     session.clear()
     return redirect("/")
+
+## GOOGLE
+
+def google_return_url() -> str:
+    "Google only accepts the addresses that the owner of the server wrote there"
+    return (PUBLIC_URL or request.host_url.rstrip("/")) + "/google/return"
+
+def notice(text: str):
+    session["NOTICE"] = text
+    return redirect("/")
+
+def ask_google(purpose: str):
+    url, kept = google.begin(google_return_url(), get_language(request))
+    session["GOOGLE"] = {**kept, "purpose": purpose}
+    return redirect(url)
+
+@app.route("/google/<purpose>", methods=['POST'])
+def google_begin(purpose):
+    """enter: to play. recover: to choose another password. link: an account that is already inside, to do the
+    other two from then on"""
+    if purpose not in ("enter", "recover", "link") or not google.config():
+        return notice("google_failed")
+    if not google_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429)
+    if purpose == "link" and current_account() is None:
+        return redirect("/")
+    return ask_google(purpose)
+
+@app.route("/google/return")
+def google_return():
+    kept = session.pop("GOOGLE", None)
+    if request.args.get("error") == "access_denied": # They changed their mind
+        return redirect("/")
+    try:
+        who = google.finish(kept, request.args.get("state"), request.args.get("code"), google_return_url())
+    except google.GoogleError as e:
+        print("[GOOGLE]", e)
+        return notice("google_failed")
+    if kept["purpose"] == "link":
+        account = current_account()
+        if account is None:
+            return redirect("/")
+        return notice("google_done" if accounts.link_google(account["name"], who) else "google_taken")
+    account = accounts.by_google(who)
+    if account is None or not (account.get("admin") or account["userid"] in all_saves_userid()):
+        return notice("google_unknown")
+    if kept["purpose"] == "recover":
+        session["RECOVER"] = {"name": account["name"], "stamp": accounts.stamp(account), "time": timestamp_now()}
+        return redirect("/recover")
+    return enter_admin(account) if account.get("admin") else enter(account["userid"])
+
+def recovering() -> dict:
+    "The account whose password can be changed without the previous one: for a while, and once"
+    data = session.get("RECOVER")
+    account = accounts.all_accounts().get(data["name"].casefold()) if data else None
+    if account and accounts.stamp(account) == data["stamp"] and timestamp_now() - data["time"] < google.MAX_SECONDS:
+        return account
+    return None
+
+@app.route("/recover", methods=['GET', 'POST'])
+def recover():
+    account = recovering()
+    if account is None:
+        return redirect("/")
+    if request.method == "GET":
+        return login_page()
+    password = request.form.get("password", "")
+    if accounts.check_new(account["name"], password):
+        return login_page("error_password", 400)
+    accounts.change_password(account["name"], password)
+    print("[GOOGLE] New password for:", account["name"])
+    account = accounts.all_accounts()[account["name"].casefold()]
+    return enter_admin(account) if account.get("admin") else enter(account["userid"])
 
 ## ADMINISTRATION
 
@@ -368,7 +459,7 @@ def play():
         },
         "texts": {key: text for key, text in t.items() if key.startswith("js_")},
     }
-    return render_template("play.html", t=t, save_info=save_info(USERID), game=game, version=version_name)
+    return render_template("play.html", t=t, google=google.config() is not None and current_account(), save_info=save_info(USERID), game=game, version=version_name)
 
 @app.route("/health")
 def health():

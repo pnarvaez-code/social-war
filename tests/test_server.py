@@ -36,6 +36,7 @@ class ServerTest(unittest.TestCase):
     def setUp(self):
         server.login_throttle.log.clear()
         server.signup_throttle.log.clear()
+        server.google_throttle.log.clear()
         quiet = contextlib.redirect_stdout(io.StringIO())
         quiet.__enter__()
         self.addCleanup(quiet.__exit__, None, None, None)
@@ -367,6 +368,64 @@ class ServerTest(unittest.TestCase):
                 again = client.get(url, headers={**PROXY, "If-None-Match": response.headers["ETag"]})
                 self.assertEqual(again.status_code, 304)
             self.assertEqual(client.get(f"/static/socialwars/{folder}/nothing.swf", headers=PROXY).status_code, 404)
+
+    def google(self, client, purpose, who, **changes):
+        "Goes to Google and returns, as the browser does"
+        import base64
+        import google
+        from unittest import mock
+        from urllib.parse import parse_qs, urlsplit
+        response = client.post("/google/" + purpose, headers=PROXY)
+        self.assertEqual(urlsplit(response.headers["Location"]).hostname, "accounts.google.com")
+        asked = {key: values[0] for key, values in parse_qs(urlsplit(response.headers["Location"]).query).items()}
+        self.assertEqual((asked["redirect_uri"], asked["scope"]), ("https://game.example/google/return", "openid"))
+        person = {"iss": "https://accounts.google.com", "aud": "id.apps.googleusercontent.com", "exp": 9e9, "nonce": asked["nonce"], "sub": who, **changes}
+        token = "x." + base64.urlsafe_b64encode(json.dumps(person).encode()).decode().rstrip("=") + ".x"
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps({"id_token": token}).encode())):
+            return client.get("/google/return", query_string={"state": changes.get("state", asked["state"]), "code": "c"}, headers=PROXY)
+
+    def test_google(self):
+        import google
+        client, userid = self.signup("Olvidadiza")
+        self.assertNotIn("/google/", server.app.test_client().get("/", headers=PROXY).get_data(as_text=True))
+        google.configure("id.apps.googleusercontent.com", "s3cret")
+        self.addCleanup(os.remove, google.CONFIG_FILE)
+        other = server.app.test_client()
+        page = other.get("/", headers=PROXY).get_data(as_text=True)
+        self.assertIn('action="/google/recover"', page)
+        self.assertNotIn("s3cret", page)
+
+        # Not linked yet
+        self.assertEqual(self.google(other, "recover", "ana").headers["Location"], "/")
+        self.assertEqual(other.get("/recover", headers=PROXY).status_code, 302)
+        # Only who is inside can link it
+        self.assertEqual(other.post("/google/link", headers=PROXY).headers["Location"], "/")
+        self.google(client, "link", "ana")
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
+        thief, _ = self.signup("Ladrona")
+        self.google(thief, "link", "ana")
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
+
+        # Answers that are not good
+        for changes in ({"state": "x"}, {"nonce": "x"}, {"aud": "x"}, {"iss": "x"}, {"exp": 1}):
+            self.google(other, "enter", "ana", **changes)
+            self.assertEqual(other.get("/play.html", headers=PROXY).status_code, 302, changes)
+
+        self.assertEqual(self.google(other, "enter", "ana").headers["Location"], "/play.html")
+        self.assertEqual(other.get("/play.html", headers=PROXY).status_code, 200)
+
+        phone = server.app.test_client()
+        self.assertEqual(self.google(phone, "recover", "ana").headers["Location"], "/recover")
+        self.assertEqual(phone.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).status_code, 403) # Not inside yet
+        self.assertIn("Olvidadiza", phone.get("/recover", headers=PROXY).get_data(as_text=True))
+        self.assertEqual(phone.post("/recover", data={"password": "abc"}, headers=PROXY).status_code, 400)
+        self.assertEqual(phone.post("/recover", data={"password": "nueva123"}, headers=PROXY).headers["Location"], "/play.html")
+        self.assertEqual(phone.post("/recover", data={"password": "otra1234"}, headers=PROXY).headers["Location"], "/") # Once
+        self.assertEqual(accounts.login("Olvidadiza", "nueva123")["google"], "ana")
+        self.assertIsNone(accounts.login("Olvidadiza", "secret1"))
+        self.assertEqual(client.get("/play.html", headers=PROXY).status_code, 302) # Out, with the previous one
+        accounts.set_password("Olvidadiza", "secret4", userid)
+        self.assertEqual(accounts.by_google("ana")["userid"], userid)
 
     def test_login_throttle(self):
         client = server.app.test_client()

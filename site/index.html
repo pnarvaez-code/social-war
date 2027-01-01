@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Social Wars</title>
+<meta name="description" content="Construye tu base, entrena tu ejército y ataca a otros jugadores. Social Wars, otra vez en el navegador y el teléfono, sin Flash.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b2408">
+<meta property="og:title" content="Social Wars">
+<meta property="og:description" content="Construye tu base, entrena tu ejército y ataca a otros jugadores.">
+<meta property="og:image" content="https://pnarvaez-code.github.io/social-war/img/base.webp">
+<link rel="icon" href="img/icon-192.png">
+<link rel="preload" as="image" href="img/base.webp">
+<link rel="stylesheet" href="style.css">
+<script>
+// Each text is in both languages, and the page shows one: the last chosen, or that of the browser
+let saved; try { saved = localStorage.getItem("language") } catch {}
+document.documentElement.lang = saved || (/^(es|ca|gl|eu|gn)/.test(navigator.language) ? "es" : "en")
+</script>
+</head>
+<body>
+<header class="hero">
+    <nav>
+        <a href="#characters"><span lang="es">Personajes</span><span lang="en">Characters</span></a>
+        <a href="#battles"><span lang="es">Batallas</span><span lang="en">Battles</span></a>
+        <a href="#install"><span lang="es">Instalar</span><span lang="en">Install</span></a>
+        <span class="languages">
+            <button type="button" data-language="es">Español</button>
+            <button type="button" data-language="en">English</button>
+        </span>
+    </nav>
+    <div class="title">
+        <h1><img src="img/logo.png" alt="Social Wars" width="697" height="412"></h1>
+        <p><span lang="es">Construye tu base. Entrena tu ejército. Defiende la Tierra.</span><span lang="en">Build your base. Raise your army. Defend the Earth.</span></p>
+        <div class="actions">
+            <a class="button play" hidden><span lang="es">Jugar ahora</span><span lang="en">Play now</span></a>
+            <a class="button" href="https://github.com/pnarvaez-code/social-war"><span lang="es">Ver en GitHub</span><span lang="en">See it on GitHub</span></a>
+        </div>
+        <small><span lang="es">Gratis, en el navegador de tu computadora o teléfono. Sin Flash.</span><span lang="en">Free, in the browser of your computer or phone. No Flash.</span></small>
+    </div>
+</header>
+
+<main>
+<section class="characters" id="characters">
+    <div class="faces" aria-hidden="true"></div>
+    <div class="split">
+        <div>
+            <h2><span lang="es">Más de 400 personajes, desde el primer nivel</span><span lang="en">Over 400 characters, from the first level</span></h2>
+            <p><span lang="es">Soldados, vehículos, aviones, robots, drones y dragones: todos están a la venta en la tienda, sin esperar a subir de nivel. Solo necesitas los recursos.</span><span lang="en">Soldiers, vehicles, aircrafts, robots, drones and dragons: all of them are for sale in the store, without waiting for a level. All you need is the resources.</span></p>
+            <p><span lang="es">Coloca torretas y muros en fila, mueve lo que ya construiste y paga para no esperar por la siguiente misión.</span><span lang="en">Place turrets and walls in a row, move what you have already built, and pay not to wait for the next mission.</span></p>
+        </div>
+        <img src="img/store.webp" width="1300" height="1054" alt="La tienda del juego, con los dragones a la venta" loading="lazy">
+    </div>
+</section>
+
+<section class="battles" id="battles">
+    <div class="split">
+        <img src="img/island.webp" width="1200" height="938" alt="Una isla con las bases de siete rivales" loading="lazy">
+        <div>
+            <h2><span lang="es">Conquista las islas de otros jugadores</span><span lang="en">Conquer the islands of other players</span></h2>
+            <p><span lang="es">Cada isla tiene siete rivales, y los jugadores del servidor van primero. Véncelos a todos para pasar a la siguiente.</span><span lang="en">Each island has seven opponents, the players of the server first. Beat them all to reach the next one.</span></p>
+            <dl>
+                <div><dt>8</dt><dd><span lang="es">nivel para empezar a atacar y a recibir ataques</span><span lang="en">the level to start attacking, and being attacked</span></dd></div>
+                <div><dt>35%</dt><dd><span lang="es">del oro del rival, como máximo, si ganas</span><span lang="en">of the gold of your opponent, at most, if you win</span></dd></div>
+                <div><dt>3</dt><dd><span lang="es">ataques cada 6 horas</span><span lang="en">attacks every 6 hours</span></dd></div>
+            </dl>
+        </div>
+    </div>
+</section>
+
+<section class="phone">
+    <div class="split">
+        <div>
+            <h2><span lang="es">También en el teléfono</span><span lang="en">On your phone too</span></h2>
+            <p><span lang="es">Arrastra para recorrer el mapa y pellizca para acercarte. En la computadora, el zoom está en la rueda del ratón.</span><span lang="en">Drag to go around the map, and pinch to zoom. On a computer, the mouse wheel zooms.</span></p>
+            <p><span lang="es">Tu imperio se guarda en el servidor: empieza en un dispositivo y sigue en otro con tu nombre y contraseña.</span><span lang="en">Your empire is saved on the server: start on one device and go on in another with your name and password.</span></p>
+        </div>
+        <div class="device"><img src="img/phone.webp" width="1300" height="601" alt="El juego en un teléfono" loading="lazy"></div>
+    </div>
+</section>
+
+<section class="install" id="install">
+    <div class="split">
+        <div>
+            <h2><span lang="es">Monta tu propio servidor</span><span lang="en">Run your own server</span></h2>
+            <p><span lang="es">El juego necesita un servidor pequeño, que puede ser tu computadora. Hace falta <a href="https://www.python.org/downloads/">Python</a> 3.10 o más nuevo.</span><span lang="en">The game needs a small server, which can be your computer. You need <a href="https://www.python.org/downloads/">Python</a> 3.10 or newer.</span></p>
+            <p><span lang="es">Después abre <code>http://127.0.0.1:5055/</code>. Para jugar desde internet, sigue la <a href="https://github.com/pnarvaez-code/social-war/blob/main/deploy/README.md">guía para Oracle Cloud</a>.</span><span lang="en">Then open <code>http://127.0.0.1:5055/</code>. To play over the internet, follow the <a href="https://github.com/pnarvaez-code/social-war/blob/main/deploy/README.md">guide for Oracle Cloud</a> (in Spanish).</span></p>
+        </div>
+        <pre tabindex="0"><code>git clone --depth 1 https://github.com/pnarvaez-code/social-war
+cd social-war
+pip install -r requirements.txt
+python server.py</code></pre>
+    </div>
+</section>
+</main>
+
+<footer>
+    <p><span lang="es">Un proyecto de preservación basado en el trabajo del <a href="https://github.com/AcidCaos/socialwarriors">equipo Social Warriors</a>. Social Wars fue creado por Social Point, que no participa en este proyecto. Funciona con <a href="https://ruffle.rs">Ruffle</a>.</span><span lang="en">A preservation project, based on the work of the <a href="https://github.com/AcidCaos/socialwarriors">Social Warriors team</a>. Social Wars was created by Social Point, which is not part of this project. It runs on <a href="https://ruffle.rs">Ruffle</a>.</span></p>
+</footer>
+
+<script src="config.js"></script>
+<script>
+document.querySelector(".faces").innerHTML = Array.from({length: 12}, (_, i) => `<i style="background-position-x: ${i / 11 * 100}%"></i>`).join("")
+
+const buttons = document.querySelectorAll("[data-language]")
+function choose(language) {
+    document.documentElement.lang = language
+    for (const button of buttons) button.setAttribute("aria-pressed", button.dataset.language == language)
+}
+for (const button of buttons) button.onclick = () => {
+    choose(button.dataset.language)
+    try { localStorage.setItem("language", button.dataset.language) } catch {}
+}
+choose(document.documentElement.lang)
+
+if (/^https?:\/\//.test(GAME_URL)) {
+    const play = document.querySelector(".play")
+    play.href = GAME_URL
+    play.hidden = false
+}
+</script>
+</body>
+</html>

@@ -72,6 +72,10 @@ Whoever does not play on the server itself needs a name and a password. See `too
 
 An administrator, created with `python tools/manage_accounts.py create-admin <name>`, can give cash and resources to the players at `/admin`.
 
+### The page of the project
+
+`site/` is published at <https://pnarvaez-code.github.io/social-war> by `.github/workflows/pages.yml`, with every change in `main`. GitHub Pages can not run the game, which needs its server. For the page to have a *Play now* button, put the address of the game in the variable `GAME_URL` of the repository (*Settings > Secrets and variables > Actions > Variables*) and run the workflow again.
+
 ## Development
 
 - `python -m unittest discover tests` runs the tests.

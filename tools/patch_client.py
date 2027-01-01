@@ -856,6 +856,16 @@ SECOND_PRICE = """
     load 3
     call addChild 1
 """
+# With smaller letters, if it does not fit
+FIT_PRICE = """
+    find GameStatic
+    load 3
+    get lbl
+    load 3
+    get lbl
+    get text
+    call setText 2
+"""
 REMOVE_SECOND_PRICE = """
     this
     string second_price
@@ -1135,6 +1145,7 @@ def patch_panels(abc, names):
 
 def patch_store(abc, names):
     method = Method(abc, 2937, 1304) # ItemButtonLarge.setItem
+    method.insert(782, assemble(FIT_PRICE, names))
     method.insert(757, assemble(SECOND_PRICE, names))
     method.insert(733, assemble(REMOVE_SECOND_PRICE, names))
     method.insert(527, assemble(REMOVE_INFO, names))

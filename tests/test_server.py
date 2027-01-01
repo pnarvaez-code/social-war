@@ -414,6 +414,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(zlib.decompress(game[8:]), zlib.decompress(expected[8:]))
 
 class TextsTest(unittest.TestCase):
+    def test_site_in_both_languages(self):
+        with open("site/index.html", encoding="utf-8") as f:
+            page = f.read()
+        self.assertEqual(page.count('<span lang="es">'), page.count('</span><span lang="en">'))
+        with open("site/config.js", encoding="utf-8") as f: # The repository is public
+            self.assertIn('GAME_URL = "";', f.read())
+
     def test_same_texts_in_every_language(self):
         from texts import TEXTS
         self.assertEqual(TEXTS["en"].keys(), TEXTS["es"].keys())

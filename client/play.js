@@ -92,12 +92,19 @@
 
     new ResizeObserver(layout).observe(stage);
 
+    // With less quality, or little memory, the buildings and the characters are the small ones of the original
+    const LIGHT = quality === "medium" || quality === "low" || navigator.deviceMemory < 4;
+
     /* ---------- Network: know when the game has saved ---------- */
 
     let saving = 0;
     const realFetch = window.fetch;
     window.fetch = async (resource, options) => {
         const url = typeof resource === "string" ? resource : resource.url ?? String(resource);
+        if (LIGHT && url.includes("/sprites/")) {
+            const light = url + (url.includes("?") ? "&" : "?") + "light";
+            return realFetch(typeof resource === "string" ? light : new Request(light, resource), options);
+        }
         if (!url.includes("/command.php")) return realFetch(resource, options);
         saving++;
         try {

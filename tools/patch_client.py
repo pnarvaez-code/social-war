@@ -192,7 +192,7 @@ NAMES = {
     "TextFieldUtil": 36, "setHTML": 38, "Talk.field": 2343, "text": 261, "currentLetter": 5404, "substr": 881,
     "mState": 337, "STATE_CONSTRUCT": 2217, "inConstruction": 679, "stepConstruct": 12552, "Items": 66, "globals": 169,
     "CONSTRUCTING_TIME": 17542, "'Constructing": 14244, "STATE_INQUIRE": 747, "selectedBuilding": 314, "subcat_functional": 304,
-    "SUBCATFUNC_BUILDING_TOWER": 3073,
+    "SUBCATFUNC_BUILDING_TOWER": 3073, "scaleX": 166, "scaleY": 212, "smoothing": 763, "height": 119, "draw": 674, "Matrix": 1114,
     "Math": 26, "ceil": 397, "Language": 7, "getLiteral": 8, "Config": 37, "QUESTS_PERIOD_HOURS": 4804, "PopupConfirm": 565,
     "openPopupMission": 12668, "_selectedQuest": 4029, "_questsInfo": 2751, "clip.id": 1845, "quest.id": 93,
     "_timeForNextQuestPlay": 6371, "Player": 56, "canAfford": 605, "COST_CASH": 298, "moneyConfirm": 1258, "Commands": 86,
@@ -216,6 +216,7 @@ NEW_TEXTS = {
     "'plus": " + ",
     "'space": " ",
     "'MOVE": "MOVE",
+    "'hd": "hd/",
     "'skip_wait": "skip_wait",
     "'pay_or_wait": "You can play this mission once per #0# hours.<br/>Please wait #1#:#2#:#3#.<br/>Play it now for #4# cash?",
     "'QUEST_SPEEDUP_PRICING": "QUEST_SPEEDUP_PRICING",
@@ -1143,6 +1144,58 @@ def patch_panels(abc, names):
     method.insert(232, assemble(MOVE_BUTTON, names))
     return method.save(4)
 
+# The thumbnails are twice as big as the original ones (see make_hd_sprites.py), shown at half the scale
+DOUBLE = "byte 2\nmultiply"
+HALF_SCALE = """
+    store THUMB
+    load THUMB
+    byte 1
+    byte 2
+    divide
+    set scaleX
+    load THUMB
+    byte 1
+    byte 2
+    divide
+    set scaleY
+    load THUMB
+    true
+    set smoothing
+    load THUMB
+"""
+# Whatever the size of the file is, for the thumbnails that have only the original one
+DRAW_THUMB = """
+    class Matrix
+    short 180
+    load 4
+    get width
+    divide
+    byte 0
+    byte 0
+    short 180
+    load 4
+    get height
+    divide
+    new Matrix 4
+    call draw 2
+"""
+
+def patch_thumbs(abc, names):
+    method = Method(abc, 2956, 272) # ThumbManager.getThumb
+    half = assemble(HALF_SCALE.replace("THUMB", str(method.locals)), names)
+    method.locals += 1
+    for at, code in ((271, half), (252, half), (232, half), (171, assemble(DOUBLE, names)), (167, assemble(DOUBLE, names)),
+                     (135, assemble("string hd\nadd", names))):
+        method.insert(at, code)
+    abc = method.save(8)
+    method = Method(abc, 2958, 146) # ThumbManager.thumbLoaded
+    method.skip(126, 130)
+    method.insert(126, assemble(DRAW_THUMB, names))
+    abc = method.save(9)
+    method = Method(abc, 4009, 1346) # PopupQuestsMap.setElements. The only one that gives them a scale, and not a size
+    method.insert(203, assemble("byte 2\ndivide", names))
+    return method.save()
+
 def patch_store(abc, names):
     method = Method(abc, 2937, 1304) # ItemButtonLarge.setItem
     method.insert(782, assemble(FIT_PRICE, names))
@@ -1159,7 +1212,7 @@ def patch_store(abc, names):
 
 def patch_abc(abc):
     abc, names = add_constants(abc)
-    abc = patch_panels(patch_store(abc, names), names)
+    abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
     abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_speed(patch_attack(patch_zoom(abc)))))), names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it

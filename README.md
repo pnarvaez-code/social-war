@@ -88,7 +88,8 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
+  - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. With *Medium* or *Low* quality, or on a device with little memory, the game uses the original buildings and characters.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
 
 ## On archives and accessibility to digital heritage
 

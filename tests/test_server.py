@@ -357,10 +357,11 @@ class ServerTest(unittest.TestCase):
         client = server.app.test_client()
         for folder in ("sprites", "fx"):
             names = sorted(n for n in os.listdir(os.path.join("assets", folder)) if n.endswith(".swf"))
-            for name in names[::40]:
-                with open(os.path.join("assets", folder, name), "rb") as f:
+            for name, query in [(name, query) for name in names[::40] for query in ("", "?light")]:
+                hd = os.path.join("assets_hd", folder, name)
+                with open(hd if os.path.exists(hd) and not query else os.path.join("assets", folder, name), "rb") as f:
                     original = f.read()
-                url = f"/static/socialwars/{folder}/{name}"
+                url = f"/static/socialwars/{folder}/{name}{query}"
                 response = client.get(url, headers=PROXY)
                 data = response.get_data()
                 self.assertEqual(data[3], min(9, original[3]), name)
@@ -467,8 +468,33 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(client.get("/static/socialwars/images/collectibles3.png").data[:4], b"\x89PNG")
         # The game needs the thumbnails as they are
         self.assertEqual(client.get("/static/socialwars/thumbs/" + os.listdir("assets/thumbs")[0]).data[:2], b"\xff\xd8")
+        # Those of twice the size are asked for with another name
+        small, big = (client.get(f"/static/socialwars/thumbs/{folder}1008_bazooka_1_m.jpg") for folder in ("", "hd/"))
+        self.assertEqual((big.data[:2], big.mimetype), (b"\xff\xd8", "image/jpeg"))
+        self.assertIn(b"\x08\x00\x5a\x00\x5a", small.data) # 90x90
+        self.assertIn(b"\x08\x00\xb4\x00\xb4", big.data) # 180x180
+        self.assertEqual(len(os.listdir("assets_hd/thumbs/hd")), len(os.listdir("assets/thumbs")))
         for path in ("../server.py", "..%2fserver.py", "%2e%2e/server.py"):
             self.assertEqual(client.get("/static/socialwars/" + path).status_code, 404)
+
+    def test_hd_sprites(self):
+        sys.path.insert(0, "tools")
+        try:
+            from make_hd_sprites import BITMAPS, read_tags
+        except ImportError as e:
+            self.skipTest(str(e))
+        client = server.app.test_client()
+        files = sorted(f for f in os.listdir("assets_hd/sprites") if f.endswith(".swf"))
+        self.assertGreater(len(files), 200)
+        for name in files[::25]:
+            hd, light = client.get("/static/socialwars/sprites/" + name).data, client.get(f"/static/socialwars/sprites/{name}?light").data
+            self.assertLessEqual(hd[3], 9) # Later versions of Flash are slow
+            self.assertGreater(len(hd), len(light))
+            header, tags = read_tags(zlib.decompress(hd[8:]))
+            original_header, original = read_tags(zlib.decompress(light[8:]) if light[:3] == b"CWS" else light[8:])
+            self.assertEqual(header, original_header)
+            # The same pieces, save for the format of the pictures
+            self.assertEqual(*([(code in BITMAPS or code, tag[:2]) for code, tag in all_tags] for all_tags in (tags, original)))
 
     def test_client_files(self):
         client = server.app.test_client()

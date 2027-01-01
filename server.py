@@ -509,10 +509,10 @@ def manifest():
 
 ## GAME STATIC
 
-def fast_animation(path):
+def fast_animation(directory, path):
     """A file of units, buildings or effects, saying that it is for Flash 9. With later versions each change of
     frame costs several milliseconds (see CONSTRUCT_CHILDREN in tools/patch_client.py)"""
-    file = safe_join(ASSETS_DIR, path)
+    file = safe_join(directory, path)
     if not file or not os.path.isfile(file):
         abort(404)
     with open(file, "rb") as f:
@@ -529,9 +529,15 @@ def fast_animation(path):
 def static_assets_loader(path):
     # HD version first, if there is one
     hd_path = safe_join(ASSETS_HD_DIR, path)
+    if "light" in request.args: # A device that would not keep up with the HD characters and buildings
+        hd_path = None
+    if path.startswith("thumbs/hd/"):
+        if not hd_path or not os.path.isfile(hd_path):
+            return send_from_directory(ASSETS_DIR, path.replace("hd/", "", 1), max_age=86400)
+        return send_from_directory(ASSETS_HD_DIR, path, max_age=86400)
     directory = ASSETS_HD_DIR if hd_path and os.path.isfile(hd_path) else ASSETS_DIR
-    if directory == ASSETS_DIR and path.startswith(("sprites/", "fx/")) and path.endswith(".swf"):
-        return fast_animation(path)
+    if path.startswith(("sprites/", "fx/")) and path.endswith(".swf"):
+        return fast_animation(directory, path)
     response = send_from_directory(directory, path, max_age=86400)
     if directory == ASSETS_HD_DIR:
         response.mimetype = "application/x-shockwave-flash" # Also those named .jpg and .png

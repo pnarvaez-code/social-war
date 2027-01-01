@@ -56,6 +56,18 @@ lugar del ID.
 Cada jugador vincula su cuenta al crear su imperio, o después en el menú ☰ del juego. Desde entonces puede entrar con Google,
 y cambiar la contraseña con *Olvidé mi contraseña*. A quien no la vinculó se le da una nueva con `set-password`.
 
+## Siempre activo
+
+El servicio arranca con la máquina y vuelve solo si se cierra. Además, `social-war-ping` le pregunta cada 30 segundos si
+responde: tras 3 fallos seguidos lo reinicia. Si lo paras a mano con `systemctl stop`, no lo toca. Para ver qué ha hecho:
+
+```bash
+sudo journalctl -u social-war-ping -n 20
+```
+
+Esto no evita que Oracle recupere las máquinas *Always Free* que considera inactivas. Sus condiciones están en
+<https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm>.
+
 ## Administrador
 
 Puede otorgar efectivo, oro, madera, petróleo y acero a cualquier jugador. Se crea una vez (pide la contraseña):

@@ -39,6 +39,9 @@
 
     let quality = settings.get("quality", "ultra");
     if (!(quality in QUALITY)) quality = "ultra";
+    // After the game has stopped it uses less for a day (see recover()), and then the chosen one again
+    const lowered = settings.get("lowered", "");
+    if (lowered in QUALITY && Date.now() < Number(settings.get("lowered_until", 0))) quality = lowered;
     let sharpness = 1; // part of that density in use, see keepFluid()
 
     // Ruffle sizes its canvas with window.devicePixelRatio, so that is how it is told the density
@@ -85,7 +88,6 @@
     function setQuality(level) {
         quality = level;
         sharpness = 1;
-        settings.set("quality", level);
         layout();
         for (const input of document.getElementsByName("quality")) input.checked = input.value === level;
     }
@@ -93,7 +95,19 @@
     new ResizeObserver(layout).observe(stage);
 
     // With less quality, or little memory, the buildings and the characters are the small ones of the original
-    const LIGHT = quality === "medium" || quality === "low" || navigator.deviceMemory < 4;
+    const isLight = (level) => level === "medium" || level === "low" || navigator.deviceMemory < 4;
+    const LIGHT = isLight(quality);
+
+    // What the player chooses is seen at once. The buildings and the characters are already loaded, so if they have to
+    // be the other ones, the page saves and starts again by itself
+    function chooseQuality(level) {
+        settings.set("quality", level);
+        settings.set("lowered_until", 0);
+        setQuality(level);
+        if (isLight(level) === LIGHT) return;
+        menu.close();
+        saveAndThen(() => location.reload());
+    }
 
     /* ---------- Network: know when the game has saved ---------- */
 
@@ -373,7 +387,7 @@
     };
     $("reload").onclick = () => { menu.close(); saveAndThen(() => location.reload()); };
     for (const form of menu.querySelectorAll("form")) form.onsubmit = (event) => { event.preventDefault(); menu.close(); saveAndThen(() => form.submit()); };
-    for (const input of document.getElementsByName("quality")) input.onchange = () => setQuality(input.value);
+    for (const input of document.getElementsByName("quality")) input.onchange = () => chooseQuality(input.value);
 
     const standalone = navigator.standalone || matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;
     if (!requestFullscreen) $("fullscreen").hidden = true;
@@ -404,14 +418,15 @@
     /* ---------- If the game stops ---------- */
 
     // If the graphics card runs out of memory, or Ruffle breaks, the picture stays still for ever. Then the
-    // page saves and starts again by itself, with one level of quality less so that it does not repeat.
+    // page saves and starts again by itself, with one level of quality less for a day so that it does not repeat.
     let recovering = false;
     function recover(reason) {
         if (recovering) return;
         recovering = true;
         console.error("The game stopped:", reason);
         const levels = Object.keys(QUALITY), lower = levels[Math.min(levels.indexOf(quality) + 1, levels.length - 1)];
-        settings.set("quality", lower);
+        settings.set("lowered", lower);
+        settings.set("lowered_until", Date.now() + 24 * 60 * 60 * 1000);
         const last = Number(settings.get("recovered", 0)), again = Date.now() - last < 30000;
         settings.set("recovered", Date.now());
         $("loader-text").textContent = TEXTS.js_stopped;

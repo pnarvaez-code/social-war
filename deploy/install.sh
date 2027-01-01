@@ -14,6 +14,8 @@ DOMAIN="${1:-}"
 PORT="${PORT:-5055}"
 SERVICE=social-war
 UNIT="/etc/systemd/system/$SERVICE.service"
+PING="/usr/local/bin/$SERVICE-ping"
+PING_UNIT="/etc/systemd/system/$SERVICE-ping.service"
 CADDYFILE="${CADDYFILE:-/etc/caddy/Caddyfile}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
@@ -63,6 +65,25 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet "$SERVICE"
 sudo systemctl restart "$SERVICE"
+
+# It asks the game every 30 seconds if it is there, and restarts it if not. Outside $DIR, because root runs it
+sudo install -o root -g root -m 755 deploy/ping.sh "$PING"
+sudo tee "$PING_UNIT" >/dev/null <<EOF
+[Unit]
+Description=Keeps Social Wars answering
+After=$SERVICE.service
+
+[Service]
+ExecStart=$PING $SERVICE $PORT
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet "$SERVICE-ping"
+sudo systemctl restart "$SERVICE-ping"
 
 for _ in $(seq 30); do
     if curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null; then ok=1; break; fi

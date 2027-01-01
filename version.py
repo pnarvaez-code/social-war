@@ -1,6 +1,6 @@
 from engine import timestamp_now
 
-version_name = "alpha 0.02"
+version_name = "alpha 0.03"
 version_code = "0.02a"
 
 def migrate_loaded_save(save: dict):

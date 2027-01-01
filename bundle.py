@@ -6,6 +6,8 @@ import os
 TMP_BUNDLED_DIR = sys._MEIPASS if getattr(sys, 'frozen', None) else "."
 
 ASSETS_DIR = os.path.join(TMP_BUNDLED_DIR, "assets")
+ASSETS_HD_DIR = os.path.join(TMP_BUNDLED_DIR, "assets_hd") # Same layout as assets, takes precedence over it
+CLIENT_DIR = os.path.join(TMP_BUNDLED_DIR, "client")
 STUB_DIR = os.path.join(TMP_BUNDLED_DIR, "stub")
 TEMPLATES_DIR = os.path.join(TMP_BUNDLED_DIR, "templates")
 VILLAGES_DIR = os.path.join(TMP_BUNDLED_DIR, "villages")
@@ -21,3 +23,4 @@ BASE_DIR = "."
 MODS_DIR = os.path.join(BASE_DIR, "mods")
 SAVES_DIR = os.path.join(BASE_DIR, "saves")
 AUCTIONS_DIR = os.path.join(BASE_DIR, "auctions")
+DATA_DIR = os.path.join(BASE_DIR, "data") # Accounts and session key. Private!

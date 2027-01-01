@@ -1,31 +1,33 @@
 print (" [+] Loading basics...")
 import os
+import sys
 import json
-import urllib
-import requests
-import io
+import gzip
 import argparse
+import functools
 
 # Parsed before anything heavy loads, so --help/bad args answer immediately
 _argparser = argparse.ArgumentParser(description="Social Wars Server")
 _argparser.add_argument("--host", "--ip", dest="host", default="127.0.0.1", help="Host/IP address to bind to (default: 127.0.0.1)")
 _argparser.add_argument("--port", dest="port", type=int, default=5055, help="Port to listen on (default: 5055)")
-_argparser.add_argument("--public-url", dest="public_url", default=None, help="URL the client reaches the server at, e.g. when behind a reverse proxy (default: http://<host>:<port>)")
+_argparser.add_argument("--public-url", dest="public_url", default=None, help="URL the client reaches the server at (default: the one in the address bar of the browser)")
+_argparser.add_argument("--require-login", dest="require_login", action="store_true", help="Ask for name and password also to the players on this computer")
+_argparser.add_argument("--threads", dest="threads", type=int, default=16, help="Requests served at the same time (default: 16)")
 _args = _argparser.parse_args()
 
 if os.name == 'nt':
     os.system("color")
     os.system("title Social Wars Server")
-else:
-    import sys
+elif sys.stdout.isatty():
     sys.stdout.write("\x1b]2;Social Wars Server\x07")
 
 print (" [+] Loading game config...")
-from get_game_config import get_game_config
+from get_game_config import get_game_config_json
 
 print (" [+] Loading players...")
 from get_player_info import get_player_info, get_neighbor_info
 from sessions import load_saves, load_static_villages, load_quests, all_saves_userid, all_saves_info, save_info, new_village, fb_friends_str
+from sessions import lock as saves_lock
 load_saves()
 print (" [+] Loading static villages...")
 load_static_villages()
@@ -37,21 +39,129 @@ load_quests()
 # auction_house = AuctionHouse()
 
 print (" [+] Loading server...")
-from flask import Flask, render_template, send_from_directory, request, redirect, session, send_file, jsonify
-from flask.debughelpers import attach_enctype_error_multidict
+import mimetypes
+from flask import Flask, Response, render_template, send_from_directory, request, redirect, session, jsonify, abort
+from flask.sessions import SecureCookieSessionInterface
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.utils import safe_join
+import accounts
 from command import command
 from engine import timestamp_now
+from texts import get_texts
 from version import version_name
-from bundle import ASSETS_DIR, STUB_DIR, TEMPLATES_DIR, BASE_DIR
+from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, STUB_DIR, TEMPLATES_DIR
 from constants import Quests
+
+# Do not depend on what the operating system knows
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/x-shockwave-flash", ".swf")
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 BIND_HOST = _args.host
 BIND_PORT = _args.port
-PUBLIC_URL = (_args.public_url or f"http://{BIND_HOST}:{BIND_PORT}").rstrip("/")
+PUBLIC_URL = _args.public_url.rstrip("/") if _args.public_url else None
+GAMEVERSION = "Basesec_1.5.4.swf"
+LOCALHOST = ("127.0.0.1", "::1")
 
-app = Flask(__name__, template_folder=TEMPLATES_DIR)
+class SessionInterface(SecureCookieSessionInterface):
+    def get_cookie_secure(self, app):
+        return request.is_secure # HTTPS only cookie when played through HTTPS
+
+app = Flask(__name__, template_folder=TEMPLATES_DIR, static_folder=None)
+app.session_interface = SessionInterface()
+app.secret_key = accounts.secret_key()
+app.config["SESSION_COOKIE_NAME"] = "socialwars"
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = 60 * 60 * 24 * 30
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+
+class LocalProxyFix:
+    "Trusts the X-Forwarded-* headers only if they come from a proxy on this computer"
+
+    def __init__(self, wsgi_app):
+        self.direct = wsgi_app
+        self.proxied = ProxyFix(wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+    def __call__(self, environ, start_response):
+        if environ.get("REMOTE_ADDR") in LOCALHOST and "HTTP_X_FORWARDED_FOR" in environ:
+            environ["socialwars.proxied"] = True
+            return self.proxied(environ, start_response)
+        return self.direct(environ, start_response)
+
+app.wsgi_app = LocalProxyFix(app.wsgi_app)
 
 print (" [+] Configuring server routes...")
+
+###########
+# HELPERS #
+###########
+
+login_throttle = accounts.Throttle(attempts=10, seconds=60 * 5)
+signup_throttle = accounts.Throttle(attempts=5, seconds=60 * 60)
+
+def is_local() -> bool:
+    "Is the player sitting at the computer that runs the server?"
+    return (not _args.require_login
+        and request.remote_addr in LOCALHOST
+        and not request.environ.get("socialwars.proxied")
+        and request.host.rsplit(":", 1)[0] in ("127.0.0.1", "localhost", "[::1]"))
+
+def current_player() -> str:
+    "USERID of who is logged in, or None"
+    USERID = session.get("USERID")
+    return USERID if USERID in all_saves_userid() else None
+
+def player_required(route):
+    "For the requests of the game: a player can only act on their own empire"
+    @functools.wraps(route)
+    def wrapper(*args, **kwargs):
+        USERID = current_player()
+        if USERID is None or request.values.get("USERID", request.values.get("user_id")) != USERID:
+            abort(403)
+        return route(*args, **kwargs)
+    return wrapper
+
+def enter(USERID: str):
+    session.clear()
+    session.permanent = True
+    session["USERID"] = USERID
+    print("[LOGIN] USERID:", USERID)
+    return redirect("/play.html")
+
+def login_page(error: str = None, status: int = 200):
+    local = is_local()
+    USERID = current_player()
+    return render_template("login.html",
+        t=get_texts(request), error=error, local=local,
+        saves_info=all_saves_info() if local else [],
+        player=save_info(USERID) if USERID else None,
+        name=request.form.get("name", ""), signup=request.path == "/new.html",
+        limits=accounts, version=version_name), status
+
+@functools.lru_cache(maxsize=8)
+def gzipped_file(path: str, mtime: float) -> bytes:
+    with open(path, "rb") as f:
+        return gzip.compress(f.read(), 6)
+
+@app.after_request
+def finish_response(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store"
+    # Game data is big and compresses very well
+    if (response.status_code == 200 and not response.direct_passthrough
+            and "Content-Encoding" not in response.headers
+            and response.mimetype in ("application/json", "text/html")
+            and "gzip" in request.accept_encodings):
+        response.vary.add("Accept-Encoding")
+        data = response.get_data()
+        if len(data) > 1024:
+            response.set_data(gzip.compress(data, 5))
+            response.headers["Content-Encoding"] = "gzip"
+    return response
 
 ##########
 # ROUTES #
@@ -62,50 +172,89 @@ __DYNAMIC_ROOT = "/dynamic/menvswomen/srvsexwars"
 
 ## PAGES AND RESOURCES
 
-@app.route("/", methods=['GET', 'POST'])
+@app.route("/", methods=['GET'])
+def index():
+    if is_local():
+        # Reload saves (not static villages nor quests). Allows saves modification without server reset
+        load_saves()
+    return login_page()
+
+@app.route("/", methods=['POST'])
 def login():
-    # Log out previous session
-    session.pop('USERID', default=None)
-    session.pop('GAMEVERSION', default=None)
-    # Reload saves (not static villages nor quests). Allows saves modification without server reset
-    load_saves()
-    # If logging in, set session USERID, and go to play
-    if request.method == 'POST':
-        session['USERID'] = request.form['USERID']
-        session['GAMEVERSION'] = request.form['GAMEVERSION']
-        print("[LOGIN] USERID:", request.form['USERID'])
-        print("[LOGIN] GAMEVERSION:", request.form['GAMEVERSION'])
-        return redirect("/play.html")
-    # Login page
-    if request.method == 'GET':
-        saves_info = all_saves_info()
-        return render_template("login.html", saves_info=saves_info, version=version_name)
+    # Someone at this computer just picks an empire
+    if is_local() and "USERID" in request.form:
+        if request.form["USERID"] not in all_saves_userid():
+            return login_page("error_login", 404)
+        return enter(request.form["USERID"])
+    if not login_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429)
+    USERID = accounts.login(request.form.get("name", ""), request.form.get("password", ""))
+    if USERID not in all_saves_userid():
+        return login_page("error_login", 401)
+    return enter(USERID)
+
+@app.route("/new.html", methods=['GET'])
+def new_page():
+    return login_page()
+
+@app.route("/new.html", methods=['POST'])
+def new():
+    name = accounts.clean_name(request.form.get("name", ""))
+    password = request.form.get("password", "")
+    if is_local() and not password:
+        return enter(new_village(name[:accounts.NAME_MAX]))
+    error = accounts.check_new(name, password)
+    if error:
+        return login_page(error, 400)
+    if not signup_throttle.allow(request.remote_addr):
+        return login_page("error_throttle", 429)
+    USERID = accounts.create(name, password, lambda: new_village(name))
+    if USERID is None:
+        return login_page("error_taken", 409)
+    return enter(USERID)
+
+@app.route("/logout", methods=['POST'])
+def logout():
+    session.clear()
+    return redirect("/")
 
 @app.route("/play.html")
 def play():
-    if 'USERID' not in session:
+    USERID = current_player()
+    if USERID is None:
+        session.clear()
         return redirect("/")
-    if 'GAMEVERSION' not in session:
-        return redirect("/")
-
-    if session['USERID'] not in all_saves_userid():
-        return redirect("/")
-    
-    USERID = session['USERID']
-    GAMEVERSION = session['GAMEVERSION']
     print("[PLAY] USERID:", USERID)
-    print("[PLAY] GAMEVERSION:", GAMEVERSION)
-    return render_template("play.html", save_info=save_info(USERID), serverTime=timestamp_now(), friendsInfo=fb_friends_str(USERID), version=version_name, GAMEVERSION=GAMEVERSION, public_url=PUBLIC_URL)
+    url = PUBLIC_URL or request.host_url.rstrip("/")
+    static_url = url + __STATIC_ROOT
+    t = get_texts(request)
+    game = {
+        "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}",
+        "parameters": {
+            "spdebug": "notnull",
+            "staticUrl": static_url + "/",
+            "dynamicUrl": url + __DYNAMIC_ROOT + "/",
+            "skiphash12341": "notnull",
+            "fb_sig_user": USERID,
+            "user_key": "123456789",
+            "language": "en",
+            "accessToken": "none",
+            "sex": "m",
+            "lastLoggedIn": "1349266517",
+            "dailyBonus": "0",
+            "friendsInfo": json.dumps(fb_friends_str(USERID)),
+            "serverTime": str(timestamp_now()),
+            "forceSyncError": "1",
+            "forceAttackReload": "0",
+            "forceQuestReload": "0",
+        },
+        "texts": {key: text for key, text in t.items() if key.startswith("js_")},
+    }
+    return render_template("play.html", t=t, save_info=save_info(USERID), game=game, version=version_name)
 
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "version": version_name})
-
-@app.route("/new.html")
-def new():
-    session['USERID'] = new_village()
-    session['GAMEVERSION'] = "Basesec_1.5.4.swf"
-    return redirect("play.html")
 
 @app.route("/crossdomain.xml")
 def crossdomain():
@@ -113,37 +262,49 @@ def crossdomain():
 
 @app.route("/img/<path:path>")
 def images(path):
-    return send_from_directory(TEMPLATES_DIR + "/img", path)
-
+    return send_from_directory(os.path.join(TEMPLATES_DIR, "img"), path, max_age=86400)
 
 @app.route("/avatars/<path:path>")
 def avatars(path):
-    return send_from_directory(TEMPLATES_DIR + "/avatars", path)
+    return send_from_directory(os.path.join(TEMPLATES_DIR, "avatars"), path, max_age=86400)
 
-@app.route("/css/<path:path>")
-def css(path):
-    return send_from_directory(TEMPLATES_DIR + "/css", path)
+@app.route("/client/<path:path>")
+def client(path):
+    # The name of the .wasm files depends on their content, the others are revalidated
+    max_age = 86400 * 365 if path.endswith(".wasm") else 0
+    full_path = safe_join(CLIENT_DIR, path)
+    compress = path.endswith((".wasm", ".js", ".css")) and "gzip" in request.accept_encodings
+    if not compress or not full_path or not os.path.isfile(full_path):
+        return send_from_directory(CLIENT_DIR, path, max_age=max_age)
+    mtime = os.path.getmtime(full_path)
+    response = Response(gzipped_file(full_path, mtime), mimetype=mimetypes.guess_type(path)[0])
+    response.headers["Content-Encoding"] = "gzip"
+    response.vary.add("Accept-Encoding")
+    response.cache_control.public = True
+    response.cache_control.max_age = max_age
+    response.set_etag(f"{mtime}-{os.path.getsize(full_path)}-gzip")
+    return response.make_conditional(request)
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    return send_from_directory(CLIENT_DIR, "manifest.webmanifest", max_age=86400)
 
 ## GAME STATIC
 
 @app.route(__STATIC_ROOT + "/<path:path>")
 def static_assets_loader(path):
-    # LITE-WEIGHT BUILD: ASSETS FROM GITHUB
-    if False:
-        cdn = "https://raw.githubusercontent.com/AcidCaos/socialwarriors/main/assets/"
-        try:
-            r = requests.get(cdn + path) # TODO timeout, retry
-        except requests.exceptions:
-            return ""
-        m = io.BytesIO(r.content)
-        m.seek(0)
-        return send_file(m, download_name=path.split("/")[-1:][0])
-    # OFFLINE BUILD
-    return send_from_directory(ASSETS_DIR, path)
+    # HD version first, if there is one
+    hd_path = safe_join(ASSETS_HD_DIR, path)
+    directory = ASSETS_HD_DIR if hd_path and os.path.isfile(hd_path) else ASSETS_DIR
+    response = send_from_directory(directory, path, max_age=86400)
+    if directory == ASSETS_HD_DIR:
+        response.mimetype = "application/x-shockwave-flash" # Also those named .jpg and .png
+    return response
 
 ## GAME DYNAMIC
 
 @app.route(__DYNAMIC_ROOT + "/track_game_status.php", methods=['POST'])
+@player_required
 def track_game_status_response():
     status = request.values['status']
     installId = request.values['installId']
@@ -154,6 +315,7 @@ def track_game_status_response():
     return ("", 200)
 
 @app.route(__DYNAMIC_ROOT + "/get_game_config.php")
+@player_required
 def get_game_config_response():
     USERID = request.values['USERID']
     user_key = request.values['user_key']
@@ -161,9 +323,10 @@ def get_game_config_response():
 
     # print(f"get_game_config: USERID: {USERID}. --", request.values)
     print(f"[CONFIG] USERID {USERID}.")
-    return get_game_config()
+    return Response(get_game_config_json(), mimetype="application/json")
 
 @app.route(__DYNAMIC_ROOT + "/get_player_info.php", methods=['POST'])
+@player_required
 def get_player_info_response():
     USERID = request.values['USERID']
     user_key = request.values['user_key']
@@ -178,7 +341,8 @@ def get_player_info_response():
     # Current Player
     if user is None:
         print(f"[PLAYER INFO] USERID {USERID}.")
-        return (get_player_info(USERID), 200)
+        with saves_lock: # A consistent copy, commands may arrive meanwhile
+            return jsonify(get_player_info(USERID))
     # General Mike
     elif user in ["100000030","100000031"]:
         print(f"[VISIT] USERID {USERID} visiting General Mike ({user}).")
@@ -190,7 +354,8 @@ def get_player_info_response():
     # Static Neighbours
     else:
         print(f"[VISIT] USERID {USERID} visiting user: {user}.")
-        return (get_neighbor_info(user, map), 200)
+        with saves_lock:
+            return jsonify(get_neighbor_info(user, map))
     
 ## AUCTION HOUSE
 
@@ -288,6 +453,7 @@ def get_player_info_response():
 #     return (response, 200)
 
 @app.route(__DYNAMIC_ROOT + "/sync_error_track.php", methods=['POST'])
+@player_required
 def sync_error_track_response():
     USERID = request.values['USERID']
     user_key = request.values['user_key']
@@ -298,19 +464,17 @@ def sync_error_track_response():
 
 @app.route("/null")
 def flash_sync_error_response():
-    sp_ref_cat = request.values['sp_ref_cat']
-
-    if sp_ref_cat == "flash_sync_error":
-        reason = "reload On Sync Error"
-    elif sp_ref_cat == "flash_reload_quest":
-        reason = "reload On End Quest"
-    elif sp_ref_cat == "flash_reload_attack":
-        reason = "reload On End Attack"
-
+    reasons = {
+        "flash_sync_error": "reload On Sync Error",
+        "flash_reload_quest": "reload On End Quest",
+        "flash_reload_attack": "reload On End Attack",
+    }
+    reason = reasons.get(request.values.get("sp_ref_cat"), "unknown")
     print("flash_sync_error", reason, ". --", request.values)
     return redirect("/play.html")
 
 @app.route(__DYNAMIC_ROOT + "/command.php", methods=['POST'])
+@player_required
 def command_response():
     USERID = request.values['USERID']
     user_key = request.values['user_key']
@@ -319,10 +483,10 @@ def command_response():
     # print(f"command: USERID: {USERID}. --", request.values)
 
     data_str = request.values['data']
-    data_hash = data_str[:64]
-    assert data_str[64] == ';'
-    data_payload = data_str[65:]
-    data = json.loads(data_payload)
+    # 64 characters of hash (not checked), a semicolon and the commands
+    if data_str[64:65] != ';':
+        abort(400)
+    data = json.loads(data_str[65:])
 
     command(USERID, data)
     
@@ -331,6 +495,7 @@ def command_response():
 # Used by Player's World and Alliance buttons
 # I added this so the error message stops appearing
 @app.route(__DYNAMIC_ROOT + "/alliance/", methods=['POST'])
+@player_required
 def alliance():
     USERID = request.values['USERID']
     user_key = request.values['user_key']
@@ -348,5 +513,12 @@ def alliance():
 print (" [+] Running server...")
 
 if __name__ == '__main__':
-    app.secret_key = os.urandom(24)
-    app.run(host=BIND_HOST, port=BIND_PORT, debug=False, threaded=True)
+    try:
+        from waitress import serve
+    except ImportError:
+        print(" [!] waitress is not installed, using the development server.")
+        app.run(host=BIND_HOST, port=BIND_PORT, debug=False, threaded=True)
+    else:
+        print(f" [+] Playing at http://{BIND_HOST}:{BIND_PORT}/")
+        # LocalProxyFix decides what to do with the proxy headers
+        serve(app, host=BIND_HOST, port=BIND_PORT, threads=_args.threads, ident=None, clear_untrusted_proxy_headers=False)

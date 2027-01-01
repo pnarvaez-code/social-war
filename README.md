@@ -22,24 +22,45 @@ This project is dedicated to preserving this Flash game so that it's not lost to
 
 :paw_prints: The project [Contributors](../../contributors)
 
-## How to Install on Windows
-
-- Download a flash-compatible browser. :flashlight: **Recommended:** [FlashBrowser](https://github.com/radubirsan/FlashBrowser/releases/latest). Alternatives can be found [here](FLASH.md).
-- Download the latest Bundle version from the [Latest Release](#latest-release) section.
-- Extract the downloaded zip file to a suitable location.
-
 ## How to Play
 
-- Run the *social-warriors* executable.
-- Open your flash browser and navigate to `http://127.0.0.1:5055/`.
+The game runs in any current browser, on computers and phones. Flash is not needed: the original client runs on
+[Ruffle](https://ruffle.rs), which is included.
 
-:information_source: To play on GNU/Linux check [this page](LINUX.md).
+You need [Python](https://www.python.org/downloads/) 3.10 or newer:
 
-## Tools
+```bash
+pip install -r requirements.txt
+```
 
-:penguin: [Social Wars on GNU/Linux](LINUX.md)
+```bash
+python server.py
+```
 
-:flashlight: [Flash Continuation](FLASH.md) documentation
+Then open `http://127.0.0.1:5055/`.
+
+| | Computer | Phone and tablet |
+| --- | --- | --- |
+| Select | Click | Tap |
+| Move the map | Drag | Drag |
+| Zoom | Mouse wheel | Pinch |
+
+The ☰ button has full screen, sound, image quality (it starts in *Ultra*) and save and exit.
+
+### From other devices
+
+- **In your network:** `python server.py --host 0.0.0.0`, and open `http://<IP of the computer>:5055/`.
+- **On the internet:** see [how to deploy it](deploy/README.md) (Oracle Cloud, in Spanish).
+
+Whoever does not play on the server itself needs a name and a password. See `tools/manage_accounts.py` to give them to an existing empire.
+
+## Development
+
+- `python -m unittest discover tests` runs the tests.
+- `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
+- `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
+  - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
+  - `tools/patch_quality.py` removes the *medium* quality that the original client imposes.
 
 ## On archives and accessibility to digital heritage
 

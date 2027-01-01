@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import gzip
+import hashlib
 import argparse
 import functools
 
@@ -139,6 +140,12 @@ def player_required(route):
             abort(403)
         return route(*args, **kwargs)
     return wrapper
+
+@functools.lru_cache(maxsize=1)
+def client_version() -> str:
+    "Changes with the game client, so browsers do not use an old copy with a new page"
+    with open(os.path.join(ASSETS_HD_DIR, "flash", GAMEVERSION), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:10]
 
 def enter(USERID: str):
     session.clear()
@@ -325,7 +332,7 @@ def play():
     static_url = url + __STATIC_ROOT
     t = get_texts(request)
     game = {
-        "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}",
+        "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}?v={client_version()}",
         "parameters": {
             "spdebug": "notnull",
             "staticUrl": static_url + "/",

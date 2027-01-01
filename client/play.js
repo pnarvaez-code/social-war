@@ -155,13 +155,63 @@
         ].map((name) => [name, noSocial])),
     });
 
+    /* ---------- Zoom ---------- */
+
+    // Towards the mouse or the fingers, and smoothly: what is asked is done little by little.
+    // See zoomMap in tools/patch_client.py
+    let zoomLeft = 0;         // logarithm of how much zoom is still to be done
+    let zooming = false;
+    let held = [];            // x, y of the point of the map that stays under the mouse or the fingers
+    let tutorialWarned = 0;
+
+    function zoom(amount) {
+        zoomLeft = Math.max(-1.5, Math.min(1.5, zoomLeft + amount));
+        if (zooming) return;
+        zooming = true;
+        let last = performance.now(), before;
+        const step = (now) => {
+            // The same speed whatever the frames per second
+            const part = Math.abs(zoomLeft) < 0.01 ? zoomLeft : zoomLeft * (1 - Math.exp(-Math.max(now - last, 8) / 70));
+            last = now;
+            zoomLeft -= part;
+            let after;
+            try { after = player.zoomMap?.([Math.exp(part), ...held]); } catch { /* not loaded yet */ }
+            if (after === -1 && Date.now() - tutorialWarned > 20000) {
+                tutorialWarned = Date.now();
+                toast(TEXTS.js_zoom_tutorial);
+            }
+            const level = Array.isArray(after) ? after.shift() : 0;
+            if (level) held = after;
+            // Stop also when it is not possible now, or there is no more zoom
+            if (!zoomLeft || !level || level === before) {
+                zoomLeft = 0;
+                zooming = false;
+                return;
+            }
+            before = level;
+            requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+    }
+
+    window.addEventListener("pointermove", (event) => { if (event.pointerType === "mouse") held = []; }, { capture: true });
+    window.addEventListener("pointerdown", () => { held = []; }, { capture: true });
+
+    // A wheel turns 100 px (or 3 lines) each time, a trackpad sends many small steps.
+    // Pinching on a trackpad arrives as a wheel with Ctrl, in even smaller steps
+    stage.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        if (!zooming) held = [];  // something else may have moved the map
+        const pixels = event.deltaY * [1, 33, 300][event.deltaMode];
+        zoom(-Math.max(-300, Math.min(300, pixels)) * (event.ctrlKey && Math.abs(pixels) < 50 ? 0.01 : 0.0018));
+    }, { capture: true, passive: false });
+
     /* ---------- Touch ---------- */
 
     // The game expects a mouse that hovers, presses and releases in different moments.
     // A tap does it all at once, and a second finger would be taken for a drag.
     const TAP_SLOP = 8;       // px a finger may tremble without being a drag
     const PRESS_DELAY = 110;  // ms to wait for a second finger before pressing
-    const ZOOM_STEP = 1.12;   // how much fingers must open or close for each step of the wheel
     const fingers = new Map();
     let gesture = null;       // {id, x, y, pressed, timer} of the finger acting as the mouse
     let pinch = null;         // {distance, x, y}
@@ -203,10 +253,6 @@
         return { distance: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     }
 
-    function wheel(point, deltaY) {
-        canvas()?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, composed: true, cancelable: true, clientX: point.x, clientY: point.y, deltaY, deltaMode: 0 }));
-    }
-
     function onTouch(event) {
         // Only real fingers on the game. What mouse() sends is not "trusted" and goes through
         if (!event.isTrusted || event.pointerType !== "touch") return;
@@ -232,9 +278,10 @@
             fingers.set(event.pointerId, point);
             if (pinch && fingers.size >= 2) {
                 const now = pinchState();
-                const ratio = now.distance / pinch.distance;
-                if (ratio > ZOOM_STEP || ratio < 1 / ZOOM_STEP) {
-                    wheel(now, ratio > 1 ? -100 : 100);
+                if (Math.hypot(now.distance - pinch.distance, now.x - pinch.x, now.y - pinch.y) > 2) {
+                    mouse("pointerenter", now, event.pointerId, 0);
+                    mouse("pointermove", now, event.pointerId, 0);
+                    zoom(Math.log(now.distance / pinch.distance));
                     pinch = now;
                 }
             } else if (gesture?.id === event.pointerId) {

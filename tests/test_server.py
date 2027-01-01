@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -215,6 +216,17 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(gzip.decompress(response.data), f.read())
         again = client.get("/client/ruffle/" + wasm, headers={"Accept-Encoding": "gzip", "If-None-Match": response.headers["ETag"]})
         self.assertEqual(again.status_code, 304)
+
+    def test_game_client(self):
+        sys.path.insert(0, "tools")
+        import patch_client
+        with open("assets/flash/Basesec_1.5.4.swf", "rb") as f:
+            expected = patch_client.patch(f.read())
+        client, _ = self.signup("Zoom")
+        page = client.get("/play.html", headers=PROXY).get_data(as_text=True)
+        self.assertIn(f"Basesec_1.5.4.swf?v={server.client_version()}", page)
+        game = client.get(f"/static/socialwars/flash/Basesec_1.5.4.swf?v={server.client_version()}").data
+        self.assertEqual(zlib.decompress(game[8:]), zlib.decompress(expected[8:]))
 
 class TextsTest(unittest.TestCase):
     def test_same_texts_in_every_language(self):

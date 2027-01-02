@@ -29,7 +29,7 @@ from get_game_config import get_game_config_json
 print (" [+] Loading players...")
 from get_player_info import get_player_info, get_neighbor_info
 from sessions import load_saves, load_static_villages, load_quests, all_saves_userid, all_saves_info, save_info, new_village, fb_friends_str
-from sessions import lock as saves_lock
+from sessions import lock as saves_lock, save_session, session as save_of
 load_saves()
 print (" [+] Loading static villages...")
 load_static_villages()
@@ -52,7 +52,7 @@ import effects
 import google
 import grants
 from command import command
-from engine import timestamp_now
+from engine import timestamp_now, tutorial_pending
 import languages
 import mail
 import recovery
@@ -534,7 +534,10 @@ def play():
     url = PUBLIC_URL or request.host_url.rstrip("/")
     static_url = url + __STATIC_ROOT
     language, t = get_language(request), get_texts(request)
+    with saves_lock:
+        tutorial = tutorial_pending(save_of(USERID))
     game = {
+        "tutorial": tutorial,
         "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}?v={client_version()}",
         "parameters": {
             "spdebug": "notnull",
@@ -559,6 +562,17 @@ def play():
         "texts": {key: text for key, text in t.items() if key.startswith("js_")},
     }
     return render_template("play.html", t=t, google=google.config() is not None and current_account(), mail=mail.config() and accounts.by_userid(USERID), save_info=save_info(USERID), game=game, version=version_name)
+
+# Asked by the page, which then starts the game again
+@app.route("/tutorial/skip", methods=['POST'])
+def skip_tutorial():
+    USERID = current_player()
+    if USERID is None:
+        abort(403)
+    with saves_lock:
+        save_of(USERID)["playerInfo"]["completed_tutorial"] = 1
+        save_session(USERID)
+    return ("", 204)
 
 @app.route("/health")
 def health():

@@ -24,6 +24,8 @@ Builds the game client used by the page (assets_hd/flash/) from the original one
  - It does not build where the outline is red (see ONLY_ON_LAND), nor stop saving (see patch_saving), nor leave a dialog that can not
    be closed (see ALREADY_SHOWN).
 
+ - It says that there are no auctions nor alliances, instead of an error (see NOT_HERE).
+
  - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
 
     python tools/patch_client.py
@@ -223,6 +225,7 @@ NAMES = {
     "friend": 2582, "attackFriend": 15115, "onGeneralMapLoaded": 15092, "'fbid": 2035, "'attacks": 6345, "max": 282,
     "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
     "PopupSelectRobot": 3875, "PopupManager": 268, "PRIORITY_HIGH": 374,
+    "bgBar": 117, "iconMenuAssaults": 571,
     "objAstar": 378, "isWalkable": 904, "EI_MAP_WIDTH": 74, "managerParticles": 327, "getStage": 81, "addText": 1098,
 }
 
@@ -243,6 +246,7 @@ NEW_TEXTS = {
     "'more_attacks": "You have no more attacks left.<br/>Get #0# more attacks now for #1# cash?",
     "'QUEST_SPEEDUP_PRICING": "QUEST_SPEEDUP_PRICING",
     "'drawRoundRect": "drawRoundRect",
+    "'not_here": "This is not available on this server.",
 }
 # The same with the names of properties, that are like another one
 NEW_NAMES = {"QUEST_SPEEDUP_PRICING": 14074, "drawRoundRect": 1314} # BUILD_SPEEDUP_PRICING and drawRect
@@ -772,6 +776,34 @@ ONLY_AT_HOME = """
     return
   home:
 """
+
+# The auctions and the alliances were in the servers of the original game. This one does not have them, and an error was shown,
+# or windows where nothing could be done
+NOT_HERE = """
+    find Base
+    get PopUp
+    find PopupAlert
+    find Language
+    string not_here
+    callvalue getLiteral 1
+    callvalue getParams 1
+    call openPopup 1
+    return
+"""
+CLOSE_MENU = """
+    this
+    get bgBar
+    get iconMenuAssaults
+    false
+    set visible
+"""
+
+def patch_missing(abc, names):
+    method = Method(abc, 604, 109) # GuiManager.iconMenuAuctions
+    method.insert(2, assemble(CLOSE_MENU + NOT_HERE, names))
+    method = Method(method.save(6), 605, 189) # GuiManager.alliancesAlert, which has already closed the menu there
+    method.insert(42, assemble(NOT_HERE, names))
+    return method.save(6)
 
 def patch_popups(abc):
     method = Method(abc, 1238, 568) # PopupManager.doOpenPopup
@@ -1571,7 +1603,7 @@ def patch_abc(abc):
     abc, names = add_constants(abc)
     abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
     abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_popups(patch_saving(patch_speed(patch_attack(patch_zoom(abc))))), names))), names)
-    abc = patch_attacks_left(abc, names)
+    abc = patch_missing(patch_attacks_left(abc, names), names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it
     abc = replace_once(abc, b"\x11collectibles3.png", b"\x13collectibles3.png?2")

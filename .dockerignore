@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+**/__pycache__
+**/*.tmp
+saves
+data
+build
+site
+tests
+new_assets
+Dockerfile
+fly.toml

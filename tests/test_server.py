@@ -639,6 +639,26 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("email", accounts.by_userid(other))
         self.assertEqual(accounts.by_email("una@example.com")["userid"], userid)
 
+    def test_skip_tutorial(self):
+        page = lambda client: json.loads(re.search(r'id="game-data">(.*?)</script>', client.get("/play.html", headers=PROXY).get_data(as_text=True)).group(1))
+        done = lambda userid: sessions.session(userid)["playerInfo"]["completed_tutorial"]
+        client, userid = self.signup("Recruit")
+        self.assertTrue(page(client)["tutorial"])
+        self.assertEqual(client.get("/tutorial/skip", headers=PROXY).status_code, 405)
+        self.assertEqual(server.app.test_client().post("/tutorial/skip", headers=PROXY).status_code, 403)
+        self.assertEqual(done(userid), 0)
+        self.assertEqual(client.post("/tutorial/skip", headers=PROXY).status_code, 204)
+        self.assertFalse(page(client)["tutorial"])
+        with open(os.path.join(bundle.SAVES_DIR, f"{userid}.save.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["playerInfo"]["completed_tutorial"], 1)
+        # Without the tree that it asks to cut, the tutorial would never go on
+        client, userid = self.signup("Lumberjack")
+        items = sessions.session(userid)["maps"][0]["items"]
+        del items[next(index for index, item in items.items() if item[0] == 905)]
+        info = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid), headers=PROXY).get_json()
+        self.assertEqual(info["playerInfo"]["completed_tutorial"], 1)
+        self.assertFalse(page(client)["tutorial"])
+
     def test_mail_limits(self):
         messages = self.mailbox()
         self.with_email("Insistente", "insistente@example.com", messages)

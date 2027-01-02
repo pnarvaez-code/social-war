@@ -459,14 +459,47 @@
             GAME = JSON.parse(page.getElementById("game-data").textContent);
             Object.assign(TEXTS, GAME.texts);
             document.documentElement.lang = page.documentElement.lang;
-            for (const id of ["menu", "menu-button", "loader", "rotate"]) translate(page.getElementById(id), $(id));
+            for (const id of ["menu", "menu-button", "skip-tutorial", "loader", "rotate"]) translate(page.getElementById(id), $(id));
             toast(TEXTS.js_changing_language);
             await restart();
+            watchTutorial();
         } while (language !== chosen());
         changing = false;
         document.body.classList.remove("changing");
         $("toast").hidden = true;
     }
+
+    /* ---------- Tutorial ---------- */
+
+    // The button to skip it is there until it ends, which zoomMap tells (see tools/patch_client.py)
+    const skip = $("skip-tutorial");
+    function watchTutorial() {
+        skip.hidden = !GAME.tutorial;
+        if (skip.hidden) return;
+        try { GAME.tutorial = !Array.isArray(player.zoomMap?.([1])); } catch { /* not loaded yet */ }
+        clearTimeout(tutorialTimer);
+        tutorialTimer = setTimeout(watchTutorial, 2000);
+    }
+    let tutorialTimer;
+
+    skip.onclick = async () => {
+        if (changing) return;
+        changing = true;
+        document.body.classList.add("changing");
+        toast(TEXTS.js_skipping_tutorial);
+        await saveAll();
+        const response = await insist("/tutorial/skip", { method: "POST" }).catch(() => null);
+        if (response?.ok) {
+            await restart();
+            GAME.tutorial = false;
+            watchTutorial();
+            $("toast").hidden = true;
+        } else if (!response) toast(TEXTS.js_offline);
+        changing = false;
+        document.body.classList.remove("changing");
+        // They may have chosen another language meanwhile
+        if (document.querySelector("input[name=language]:checked").value !== document.documentElement.lang) changeLanguage();
+    };
 
     /* ---------- Start ---------- */
 
@@ -477,6 +510,7 @@
         loader.hidden = true;
         document.body.classList.add("playing");
         if (onStart) return onStart();
+        watchTutorial();
         setTimeout(keepFluid, 5000);
         setInterval(checkNews, 60000);
     }

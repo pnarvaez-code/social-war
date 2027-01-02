@@ -14,6 +14,13 @@ body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; 
 }
 #menu-button svg { width: 26px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
 .has-strip #menu-button { top: calc(env(safe-area-inset-top) + 2px); }
+#skip-tutorial {
+    position: absolute; z-index: 2; min-height: 44px; padding: 6px 14px;
+    left: calc(env(safe-area-inset-left) + 6px); top: calc(env(safe-area-inset-top) + 58px);
+    border: 2px solid var(--paper); border-radius: 12px; background: var(--yellow); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; touch-action: manipulation;
+}
+.has-strip #skip-tutorial { left: calc(env(safe-area-inset-left) + 58px); top: calc(env(safe-area-inset-top) + 2px); }
+body:not(.playing) #skip-tutorial, .changing #skip-tutorial { display: none; }
 
 #loader {
     position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px;
@@ -30,7 +37,7 @@ body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; 
 
 #rotate { display: none; }
 @media (orientation: portrait) and (pointer: coarse) {
-    .has-strip #rotate {
+    .has-strip #skip-tutorial[hidden] ~ #rotate {
         display: flex; align-items: center; position: absolute; z-index: 1; margin: 0; height: 48px; font-size: .85rem;
         top: env(safe-area-inset-top); left: 60px; right: 12px;
     }

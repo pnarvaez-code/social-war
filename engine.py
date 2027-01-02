@@ -232,12 +232,28 @@ def map_lose_item(map: dict, privateState: dict, item: int, quantity: int):
             return
         qty -= 1
 
+TUTORIAL_TREE = 905
+
+def tutorial_pending(save: dict) -> bool:
+    """
+    The game always begins the tutorial at the first step, and waits for the player to cut a tree. If it is not there
+    because they left the game after that, the tutorial could never go on, so it is taken as done.
+    """
+    if save["playerInfo"]["completed_tutorial"]:
+        return False
+    if any(item[0] == TUTORIAL_TREE for item in save["maps"][0]["items"].values()):
+        return True
+    print("Tutorial COMPLETED, it can not be done again")
+    save["playerInfo"]["completed_tutorial"] = 1
+    return False
+
 def reset_stuff(save: dict):
     # This function performs some resets in save whenever the game loads the map
     # Resets market trades if it's a new day
     # 1 week = 604800 seconds
     # 1 day = 86400 seconds
 
+    tutorial_pending(save)
     now = timestamp_now()
     for map in save["maps"]:
         last_trade = map["timestampLastTrade"]

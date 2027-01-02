@@ -82,6 +82,7 @@ def modify_game_config():
 # train some of them, and the others are new. First the names, because there are drones of every kind
 STORE_TABS = {31: "Soldiers", 32: "Vehicles", 33: "Aircrafts", 36: "Robots", 37: "Drones", 38: "Dragons"}
 ARMY, UNITS = "3", "7"
+ACADEMY_1 = "30"
 
 def get_store_tab(unit):
     name, group = unit["name"].lower(), unit["group_type"]
@@ -106,6 +107,9 @@ def sell_all_units():
         trains = item["trains_ids"] or ""
         if item["id"] in sold or item["category_id"] == ARMY or sold.intersection(trains.strip("[]").replace('"', "").split(",")):
             item["min_level"] = "0"
+    # The tutorial points at the first thing of the army, and only lets the player buy this one. Others that
+    # waited for a level would now be before it
+    items[ACADEMY_1]["display_order"] = str(min(int(i["display_order"] or 0) for i in items.values() if i["category_id"] == ARMY) - 1)
 
     def price(unit): # Those that cost resources, and then those that cost cash
         costs = json.loads(unit["costs"])

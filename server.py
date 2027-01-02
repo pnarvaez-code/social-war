@@ -52,7 +52,7 @@ import effects
 import google
 import grants
 from command import command
-from engine import timestamp_now, tutorial_pending
+from engine import complete_tutorial, timestamp_now, tutorial_pending
 import languages
 import mail
 import recovery
@@ -536,8 +536,10 @@ def play():
     language, t = get_language(request), get_texts(request)
     with saves_lock:
         tutorial = tutorial_pending(save_of(USERID))
+        robot = save_of(USERID).get("robot_pending", False)
     game = {
         "tutorial": tutorial,
+        "robot": robot,
         "url": f"{static_url}/flash/SWLoader.swf?swftoload={static_url}/flash/{GAMEVERSION}?v={client_version()}",
         "parameters": {
             "spdebug": "notnull",
@@ -570,9 +572,9 @@ def skip_tutorial():
     if USERID is None:
         abort(403)
     with saves_lock:
-        save_of(USERID)["playerInfo"]["completed_tutorial"] = 1
+        complete_tutorial(save_of(USERID))
         save_session(USERID)
-    return ("", 204)
+        return jsonify({"robot": save_of(USERID).get("robot_pending", False)})
 
 @app.route("/health")
 def health():

@@ -85,6 +85,15 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(userid, client.get("/", environ_base=remote, headers={"X-Forwarded-For": "127.0.0.1"}).get_data(as_text=True))
         self.assertNotIn(userid, client.get("/", headers={"X-Forwarded-For": "127.0.0.1"}).get_data(as_text=True))
 
+    def test_proxy_of_a_hosting(self):
+        seen = []
+        app = server.HostingProxyFix(lambda environ, _: seen.append(environ), "Fly-Client-IP")
+        app({"REMOTE_ADDR": "172.16.0.1", "HTTP_FLY_CLIENT_IP": "203.0.113.5", "HTTP_X_FORWARDED_FOR": "127.0.0.1",
+             "HTTP_X_FORWARDED_PROTO": "https", "wsgi.url_scheme": "http"}, None)
+        app({"REMOTE_ADDR": "127.0.0.1", "wsgi.url_scheme": "http"}, None) # The checks of the hosting
+        self.assertEqual([(e["REMOTE_ADDR"], e["wsgi.url_scheme"]) for e in seen], [("203.0.113.5", "https"), ("127.0.0.1", "http")])
+        self.assertTrue(all(e["socialwars.proxied"] for e in seen)) # so nobody is the local player
+
     def test_local_player_picks_an_empire(self):
         _, userid = self.signup("Local")
         client = server.app.test_client()

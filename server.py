@@ -14,6 +14,7 @@ _argparser.add_argument("--port", dest="port", type=int, default=5055, help="Por
 _argparser.add_argument("--public-url", dest="public_url", default=None, help="URL the client reaches the server at (default: the one in the address bar of the browser)")
 _argparser.add_argument("--require-login", dest="require_login", action="store_true", help="Ask for name and password also to the players on this computer")
 _argparser.add_argument("--threads", dest="threads", type=int, default=16, help="Requests served at the same time (default: 16)")
+_argparser.add_argument("--client-ip-header", dest="client_ip_header", default=None, help="Only if every request comes through a proxy on another computer: the header where it writes the address of the visitor, such as Fly-Client-IP")
 _args = _argparser.parse_args()
 
 if os.name == 'nt':
@@ -97,7 +98,21 @@ class LocalProxyFix:
             return self.proxied(environ, start_response)
         return self.direct(environ, start_response)
 
-app.wsgi_app = LocalProxyFix(app.wsgi_app)
+class HostingProxyFix:
+    "For a hosting where nobody can reach the server but through its proxy. See --client-ip-header"
+
+    def __init__(self, wsgi_app, header):
+        self.wsgi_app = wsgi_app
+        self.key = "HTTP_" + header.upper().replace("-", "_")
+
+    def __call__(self, environ, start_response):
+        environ["socialwars.proxied"] = True
+        environ["REMOTE_ADDR"] = environ.get(self.key) or environ.get("REMOTE_ADDR", "")
+        if environ.get("HTTP_X_FORWARDED_PROTO") in ("http", "https"):
+            environ["wsgi.url_scheme"] = environ["HTTP_X_FORWARDED_PROTO"]
+        return self.wsgi_app(environ, start_response)
+
+app.wsgi_app = HostingProxyFix(app.wsgi_app, _args.client_ip_header) if _args.client_ip_header else LocalProxyFix(app.wsgi_app)
 
 print (" [+] Configuring server routes...")
 

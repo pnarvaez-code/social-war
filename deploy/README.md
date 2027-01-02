@@ -124,3 +124,23 @@ tar czf ~/social-war-$(date +%F).tar.gz saves data
 | `curl` devuelve `000` en el dominio | El DNS apunta a otra IP: compara `dig +short DOMINIO` con la IP de la máquina |
 | `502` | El servicio está parado: `sudo journalctl -u social-war -n 50` |
 | Error de certificado | Puertos 80/443 cerrados o DNS recién cambiado: `sudo journalctl -u caddy -n 50` |
+
+# Desplegar en Fly.io
+
+`fly.toml` y `Dockerfile` ya lo tienen todo: una máquina de 256 MB en São Paulo, siempre encendida, y un disco de 1 GB
+(`social_war_data`) para las partidas y las cuentas. Sin ese disco el juego no arranca, porque se perdería todo en el
+siguiente despliegue.
+
+1. En <https://fly.io/dashboard>, *Launch an App* → *Launch from GitHub*, y elige este repositorio y la rama `main`.
+2. Comprueba que pone el puerto **8080** y **256 MB**. El primer despliegue crea el disco.
+3. El juego queda en `https://NOMBRE_DE_LA_APP.fly.dev/`. Si cambias el nombre, cámbialo también en `fly.toml`.
+
+- **Una sola máquina**: las partidas están en su memoria. Con dos, cada una tendría las suyas. No uses `fly scale count 2`.
+- Las herramientas se usan dentro de la máquina, con [flyctl](https://fly.io/docs/flyctl/install/):
+
+```bash
+fly ssh console --app social-war --pty -C "python /app/tools/manage_accounts.py create-admin Administrador"
+```
+
+- Google y el correo se configuran igual que arriba, con la dirección de Fly.
+- Fly cobra lo que pase de lo incluido en el plan. Conviene mirar *Billing* la primera semana.

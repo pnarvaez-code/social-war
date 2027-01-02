@@ -99,7 +99,7 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
   - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. On a device with little memory, or for a day after the graphics card gives up, the game uses the original buildings and characters.
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, does not build where the outline is red, sells the wait of the missions and makes the game several times faster in battles.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, does not build where the outline is red, sells the wait of the missions, says that there are no auctions nor alliances in this server and makes the game several times faster in battles.
 
 - `effects.py` takes the glows, the blurs, the shadows and the special blend modes away from the buildings and the characters when they are served: each one was drawn apart, hundreds of times per frame in a battle.
 

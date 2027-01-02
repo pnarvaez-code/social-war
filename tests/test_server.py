@@ -822,6 +822,12 @@ class TextsTest(unittest.TestCase):
         for english, spanish in texts.items():
             self.assertEqual(loaded.gettext(english), spanish)
             self.assertEqual(sorted(codes.findall(english)), sorted(codes.findall(spanish)), english)
+        # Also the texts that this server adds to the game
+        sys.path.insert(0, "tools")
+        import patch_client
+        added = [text for text in patch_client.NEW_TEXTS.values() if text.strip().count(" ")]
+        self.assertIn("This is not available on this server.", added)
+        self.assertEqual([text for text in added if text not in texts], [])
 
     def test_same_texts_in_every_language(self):
         from texts import TEXTS

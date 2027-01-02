@@ -1,8 +1,8 @@
 """
 Builds the game client used by the page (assets_hd/flash/) from the original one, which is not modified.
 
- - Best quality. The original sets stage.quality to "medium" when it starts, and again at every click:
-     Base.init:      stage.quality = "medium"   ->  "best"
+ - Smooth edges. The original sets stage.quality to "medium" when it starts, and again at every click:
+     Base.init:      stage.quality = "medium"   ->  "high"
      Base.mouseUsed: if (quality != "MEDIUM")   ->  if (quality == "MEDIUM")
 
  - Zoom towards the mouse. The original zooms in big steps and always towards the center of the screen.
@@ -18,6 +18,11 @@ Builds the game client used by the page (assets_hd/flash/) from the original one
  - More attacks for some cash, when there are none left (see OFFER_ATTACKS).
 
  - A button to move the buildings (see MOVE_BUTTON).
+
+ - The bulldozer also works in the land that is not bought yet (see patch_placing).
+
+ - It does not build where the outline is red (see ONLY_ON_LAND), nor stop saving (see patch_saving), nor leave a dialog that can not
+   be closed (see ALREADY_SHOWN).
 
  - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
 
@@ -48,7 +53,7 @@ def assemble(lines, names, code_after=0, blocks={}):
     """A tiny ActionScript assembler. Jumps are only forwards, to a label, or to "over": that many bytes
     (code_after) after the end. A "block" is code that is already assembled."""
     plain = {"this": 0xd0, "arg": 0xd1, "pushscope": 0x30, "return": 0x47, "returnvalue": 0x48, "istype": 0xb3, "equals": 0xab,
-             "number": 0x75, "integer": 0x73, "multiply": 0xa2, "divide": 0xa3, "subtract": 0xa1, "add": 0xa0, "negate": 0x90, "decrement": 0x93,
+             "number": 0x75, "integer": 0x73, "multiply": 0xa2, "divide": 0xa3, "subtract": 0xa1, "add": 0xa0, "modulo": 0xa4, "negate": 0x90, "decrement": 0x93,
              "true": 0x26, "false": 0x27, "null": 0x20}
     jumps = {"iftrue": 0x11, "iffalse": 0x12, "if_not_greater": 0x0e, "if_not_less": 0x0c, "if_equal": 0x13}
     code, pending = bytearray(), {}
@@ -192,6 +197,7 @@ NAMES = {
     "setZoom": 821, "moveMap": 2150, "topX": 602, "topY": 594, "[index]": 65, "Array": 12,
     "ExternalInterface": 244, "PopUp": 85, "PopupAlert": 308, "callFunction": 478, "getParams": 104, "openPopup": 125,
     "'attackFriend": 13997, # a text
+    "instance": 373, "gameMode": 232, "GAME_MODE_NORMAL": 390,
     "getMaxTile": 19603, "ghostBuilding": 142, "bmd": 69, "BuildOutline.ghostBuilding": 349, "self": 95, "mc": 123, "BitmapClip.mc": 5172, "totalFrames": 888, "mcFire": 1226,
     "flamesState": 3043, "Constants": 4, "FLAME_NONE": 4457, "mcBubbleSpeech": 1186, "say": 820, "visible": 32, "'": 1,
     "TextFieldUtil": 36, "setHTML": 38, "Talk.field": 2343, "text": 261, "currentLetter": 5404, "substr": 881,
@@ -216,6 +222,7 @@ NAMES = {
     "canPerformAction": 12367, "launchAttack": 15922, "refreshNumAttacks": 10000, "current_player": 1023, "user_id": 1608,
     "friend": 2582, "attackFriend": 15115, "onGeneralMapLoaded": 15092, "'fbid": 2035, "'attacks": 6345, "max": 282,
     "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
+    "objAstar": 378, "isWalkable": 904, "EI_MAP_WIDTH": 74, "managerParticles": 327, "getStage": 81, "addText": 1098,
 }
 
 # Texts that the original does not have. They go after its own, whose positions do not change
@@ -229,6 +236,7 @@ NEW_TEXTS = {
     "'MOVE": "MOVE",
     "'hd": "hd/",
     "'skip_wait": "skip_wait",
+    "'cant_build": "Can't build here",
     "'pay_or_wait": "You can play this mission once per #0# hours.<br/>Please wait #1#:#2#:#3#.<br/>Play it now for #4# cash?",
     "'attacks_or_wait": "You have no more attacks left.<br/>Please wait #0#:#1#:#2#.<br/>Get #3# more attacks now for #4# cash?",
     "'more_attacks": "You have no more attacks left.<br/>Get #0# more attacks now for #1# cash?",
@@ -559,6 +567,18 @@ def patch_speed(abc):
     method.code, method.exceptions = assemble(CONSTRUCT_CHILDREN, NAMES), []
     abc = method.save(2)
 
+    # Each building and unit had cacheAsBitmap. Ruffle then draws it apart, and all of them were drawn again in every
+    # frame, because they move: dozens of new surfaces per frame, and hundreds of MB in the graphics card
+    method = Method(abc, 1089, 549) # IsoElement.setGraphic
+    assert method.code[538:540] == b"\xd0\x26" # this; true  ->  this; false
+    method.code = method.code[:539] + b"\x27" + method.code[540:]
+    abc = method.save()
+    # Each frame of the shots was compared with the others, to keep only one of those that are equal. To compare them
+    # they have to come back from the graphics card, which stops everything meanwhile
+    method = Method(abc, 6334, 151) # BitmapClip.getUnique
+    method.skip(18, 149)
+    abc = method.save()
+
     for number, length, at, clip in GOES_TO_FRAME:
         method = Method(abc, number, length)
         method.insert(at, assemble(PREPARE % clip, NAMES))
@@ -659,11 +679,87 @@ START_BUILDING = """
   other:
 """
 
-def patch_placing(abc):
+# The outline is red on the water, the shore and what is occupied. But the click did not look at the kind of land, so
+# it could build where the outline was red. Now it says so, and what was being placed or moved stays in the mouse
+ONLY_ON_LAND = """
+    this
+    get objAstar
+    block tile
+    find Config
+    get EI_MAP_WIDTH
+    modulo
+    block tile
+    find Config
+    get EI_MAP_WIDTH
+    divide
+    integer
+    callvalue isWalkable 2
+    iftrue land
+    this
+    get managerParticles
+    this
+    callvalue getStage 0
+    get mouseX
+    this
+    callvalue getStage 0
+    get mouseY
+    find Language
+    string cant_build
+    callvalue getLiteral 1
+    color ff0000
+    call addText 4
+    return
+  land:
+"""
+
+def patch_placing(abc, names):
     method = Method(abc, 79, 4973) # Base.mouseUsed
-    placed = b"\x65\x01\x6c\x10" # variable 16 of the function
+    tile, placed = b"\x65\x01\x6c\x01", b"\x65\x01\x6c\x10" # variables 1 and 16 of the function
+    only_on_land = assemble(ONLY_ON_LAND, names, blocks={"tile": tile})
+    # The trees (see remove_trees in get_game_config.py) are mostly in the land that is not bought yet, and there the
+    # bulldozer did not want to work
+    method.skip(3376, 3547)
+    method.insert(2806, only_on_land) # moving
     method.insert(2755, assemble(START_BUILDING, NAMES, blocks={"placed": placed}))
     method.insert(2750, assemble(KEEP_PLACING, NAMES, 2755 - 2750))
+    method.insert(1101, only_on_land) # building
+    return method.save(9)
+
+# The game sends each group of changes up to three times. If they fail it stops, and if the page was hidden before
+# it does not even tell: the player goes on, and nothing else is saved. Now it insists until it can. The server does
+# not repeat what it already did (see is_repeated in command.py)
+def patch_saving(abc):
+    method = Method(abc, 1196, 102) # CommandManager.processCommandsTimeout
+    method.skip(67, 92)
+    return method.save()
+
+# In the battles the game keeps the dialogs that are not important for later. If two came at once, as when the player
+# reaches a level, after closing one it also kept the other, which was already in the screen: it stayed there, over
+# everything, and its button did nothing. The ones that are in the screen have "instance"
+ALREADY_SHOWN = """
+    load 2
+    get instance
+    iftrue over
+"""
+# The building that is a present from level 5 on was looked for in the map of the battle, where it never is, and so it
+# was given again. Now it waits to be at home
+ONLY_AT_HOME = """
+    find Base
+    get Main
+    get gameMode
+    find Constants
+    get GAME_MODE_NORMAL
+    if_equal home
+    return
+  home:
+"""
+
+def patch_popups(abc):
+    method = Method(abc, 1238, 568) # PopupManager.doOpenPopup
+    method.insert(101, assemble(ALREADY_SHOWN, NAMES, 131 - 101))
+    abc = method.save()
+    method = Method(abc, 2361, 339) # IsoEngine.checkSpawnSoulMixer
+    method.insert(2, assemble(ONLY_AT_HOME, NAMES))
     return method.save()
 
 # Each mission can be played every four hours. The game only told how long to wait. Now it also offers to
@@ -1455,13 +1551,13 @@ def patch_store(abc, names):
 def patch_abc(abc):
     abc, names = add_constants(abc)
     abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
-    abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_speed(patch_attack(patch_zoom(abc)))))), names)
+    abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_popups(patch_saving(patch_speed(patch_attack(patch_zoom(abc))))), names))), names)
     abc = patch_attacks_left(abc, names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it
     abc = replace_once(abc, b"\x11collectibles3.png", b"\x13collectibles3.png?2")
     # String constant: length + text
-    abc = replace_once(abc, b"\x06medium", b"\x04best")
+    abc = replace_once(abc, b"\x06medium", b"\x04high")
     # pushstring "MEDIUM" (constant 10384); equals; not; iffalse +18  ->  iftrue +18
     return replace_once(abc, b"\x2c\x90\x51\xab\x96\x12\x12\x00\x00", b"\x2c\x90\x51\xab\x96\x11\x12\x00\x00")
 

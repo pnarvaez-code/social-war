@@ -9,7 +9,7 @@
 (() => {
     "use strict";
 
-    const GAME = JSON.parse(document.getElementById("game-data").textContent);
+    let GAME = JSON.parse(document.getElementById("game-data").textContent);
     const TEXTS = GAME.texts;
     const MIN_WIDTH = 760, MIN_HEIGHT = 600;
     const COMFORTABLE_HEIGHT = 720; // on big screens the interface grows from here on
@@ -42,7 +42,8 @@
     // After the game has stopped it uses less for a day (see recover()), and then the chosen one again
     const lowered = settings.get("lowered", "");
     if (lowered in QUALITY && Date.now() < Number(settings.get("lowered_until", 0))) quality = lowered;
-    let sharpness = 1; // part of that density in use, see keepFluid()
+    // Part of that density in use, see keepFluid(). It begins where the device could follow the last time
+    let sharpness = Math.min(1, Math.max(0.3, Number(settings.get("sharpness_" + quality, 1)) || 1));
 
     // Ruffle sizes its canvas with window.devicePixelRatio, so that is how it is told the density
     const screenRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio").get;
@@ -87,32 +88,27 @@
 
     function setQuality(level) {
         quality = level;
-        sharpness = 1;
         layout();
         for (const input of document.getElementsByName("quality")) input.checked = input.value === level;
     }
 
     new ResizeObserver(layout).observe(stage);
 
-    // With less quality, or little memory, the buildings and the characters are the small ones of the original
-    const isLight = (level) => level === "medium" || level === "low" || navigator.deviceMemory < 4;
-    const LIGHT = isLight(quality);
+    // With little memory, or after the game has stopped, the buildings and the characters are the small ones of the
+    // original. It does not depend on the chosen quality, so that it can change without loading them again
+    const LIGHT = navigator.deviceMemory < 4 || quality === lowered;
 
-    // What the player chooses is seen at once. The buildings and the characters are already loaded, so if they have to
-    // be the other ones, the page saves and starts again by itself
     function chooseQuality(level) {
         settings.set("quality", level);
         settings.set("lowered_until", 0);
+        sharpness = 1;
         setQuality(level);
-        if (isLight(level) === LIGHT) return;
-        menu.close();
-        saveAndThen(() => location.reload());
     }
 
     /* ---------- Network: know when the game has saved ---------- */
 
-    const SPRITES = "v=2"; // Changes when the server prepares them in another way (effects.py)
-    let saving = 0;
+    const SPRITES = "v=3"; // Changes when the server prepares them in another way (effects.py)
+    let saving = 0, sent = 0;
     const realFetch = window.fetch;
     window.fetch = async (resource, options) => {
         const url = typeof resource === "string" ? resource : resource.url ?? String(resource);
@@ -122,29 +118,70 @@
         }
         if (!url.includes("/command.php")) return realFetch(resource, options);
         saving++;
+        sent++;
         try {
-            // keepalive: let it finish even if the page is being closed
-            return await realFetch(resource, document.hidden ? { ...options, keepalive: true } : options);
+            return await insist(resource, options);
         } finally {
             saving--;
         }
     };
 
+    // What the player does has to arrive, although the connection fails or the server is starting again. The server
+    // does not repeat what it already did. After 30 seconds the game sends it again
+    async function insist(resource, options) {
+        const end = Date.now() + 25000;
+        for (let times = 0; ; times++) {
+            let response, error;
+            try {
+                // keepalive: let it finish even if the page is being closed. It does not admit big ones
+                response = await realFetch(resource instanceof Request ? resource.clone() : resource, { ...options, keepalive: times === 0 });
+            } catch (reason) { error = reason; }
+            if (response?.status === 403) sessionEnded();
+            if (response && response.status < 500) return response;
+            if (Date.now() > end) {
+                if (error) throw error;
+                return response;
+            }
+            await wait(Math.min(500 * 2 ** times, 4000));
+        }
+    }
+
+    let ended = false;
+    function sessionEnded() { // In another device they changed the password, or they left
+        if (ended) return;
+        ended = true;
+        toast(TEXTS.js_session_ended, TEXTS.js_session_enter, () => { location.href = "/"; });
+    }
+
     function save() {
         try { player.sendCommands?.(); } catch { /* not loaded yet */ }
     }
 
+    // The game sends one group of changes at a time, and what is done meanwhile waits. So it has to be told to
+    // save until there is nothing left
+    async function saveAll() {
+        const end = Date.now() + 15000;
+        for (let quiet = 0; quiet < 2 && Date.now() < end;) {
+            const before = sent;
+            save();
+            await wait(200);
+            quiet = saving || sent !== before ? 0 : quiet + 1;
+        }
+    }
+
     async function saveAndThen(action) {
         document.body.classList.add("leaving");
-        save();
-        await wait(300);
-        for (let i = 0; i < 40 && saving > 0; i++) await wait(100);
+        await saveAll();
         action();
     }
 
+    // Soon after each thing that the player does, so that almost nothing can be lost
+    let saveTimer;
+    window.addEventListener("pointerup", () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 1000); }, { capture: true });
     // On phones this is the last thing known for sure before the game is closed
     document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
     window.addEventListener("pagehide", save);
+    window.addEventListener("beforeunload", save);
     window.addEventListener("offline", () => toast(TEXTS.js_offline));
     window.addEventListener("online", () => toast(TEXTS.js_online));
 
@@ -383,8 +420,7 @@
     $("fullscreen").onclick = () => { menu.close(); toggleFullscreen().catch(() => {}); };
     for (const input of document.getElementsByName("language")) input.onchange = () => {
         document.cookie = `language=${input.value}; path=/; max-age=31536000; samesite=lax`;
-        menu.close();
-        saveAndThen(() => location.reload());
+        changeLanguage().catch((error) => { console.error(error); location.reload(); });
     };
     $("reload").onclick = () => { menu.close(); saveAndThen(() => location.reload()); };
     for (const form of menu.querySelectorAll("form")) form.onsubmit = (event) => { event.preventDefault(); menu.close(); saveAndThen(() => form.submit()); };
@@ -395,16 +431,72 @@
     if (!requestFullscreen && !standalone && /iPhone|iPad|iPod/.test(navigator.userAgent)) $("install-ios").hidden = false;
     document.body.classList.toggle("touch", matchMedia("(pointer: coarse)").matches);
 
+    /* ---------- Language ---------- */
+
+    // Writes the texts of a page in the other, which is the same one in another language
+    function translate(from, to) {
+        for (const name of ["aria-label", "title"]) if (from.hasAttribute?.(name)) to.setAttribute(name, from.getAttribute(name));
+        if (from.nodeType === Node.TEXT_NODE) { to.data = from.data; return; }
+        if (from.childNodes.length !== to.childNodes.length || from.nodeName === "SCRIPT") return;
+        from.childNodes.forEach((node, i) => translate(node, to.childNodes[i]));
+    }
+
+    // The page does not load again. The game only reads its texts when it starts, so another one is prepared behind,
+    // while the picture of this one stays, and then takes its place
+    let changing = false;
+    async function changeLanguage() {
+        if (changing) return; // it takes the last chosen one when it asks for the page, or after this
+        changing = true;
+        document.body.classList.add("changing");
+        const chosen = () => document.querySelector("input[name=language]:checked").value;
+        let language;
+        do {
+            language = chosen();
+            await saveAll();
+            const response = await realFetch("/play.html", { cache: "no-store" });
+            if (!response.ok || response.redirected) return location.reload();
+            const page = new DOMParser().parseFromString(await response.text(), "text/html");
+            GAME = JSON.parse(page.getElementById("game-data").textContent);
+            Object.assign(TEXTS, GAME.texts);
+            document.documentElement.lang = page.documentElement.lang;
+            for (const id of ["menu", "menu-button", "loader", "rotate"]) translate(page.getElementById(id), $(id));
+            toast(TEXTS.js_changing_language);
+            await restart();
+        } while (language !== chosen());
+        changing = false;
+        document.body.classList.remove("changing");
+        $("toast").hidden = true;
+    }
+
     /* ---------- Start ---------- */
 
-    let started = false;
+    let started = false, onStart = null;
     function ready() {
         if (started) return;
         started = true;
         loader.hidden = true;
         document.body.classList.add("playing");
-        setTimeout(keepFluid, 10000);
+        if (onStart) return onStart();
+        setTimeout(keepFluid, 5000);
         setInterval(checkNews, 60000);
+    }
+
+    async function restart() {
+        const old = player;
+        started = false;
+        const loaded = new Promise((done) => { onStart = done; });
+        // Two games at the same time are too much for the memory of a phone
+        if (document.body.classList.contains("touch")) {
+            loader.hidden = false;
+            old.remove();
+        } else {
+            old.ruffle().volume = 0;
+            old.ruffle().suspend();
+        }
+        start();
+        await loaded;
+        await wait(1500); // until its map is drawn
+        old.remove();
     }
 
     function failed(error) {
@@ -440,10 +532,11 @@
 
     function watch() {
         // It does not bubble, hence the capture
-        player.shadowRoot.addEventListener("webglcontextlost", () => recover("the graphics were lost"), { capture: true });
-        const panic = () => player.shadowRoot.querySelector("#panic");
-        new MutationObserver(() => { if (started && panic()) recover("Ruffle failed"); })
-            .observe(player.shadowRoot, { childList: true, subtree: true });
+        const current = player;
+        current.shadowRoot.addEventListener("webglcontextlost", () => { if (current === player && current.isConnected) recover("the graphics were lost"); }, { capture: true });
+        const root = player.shadowRoot;
+        new MutationObserver(() => { if (started && root.isConnected && root.querySelector("#panic")) recover("Ruffle failed"); })
+            .observe(root, { childList: true, subtree: true });
     }
 
     /* ---------- Fluidity ---------- */
@@ -468,6 +561,7 @@
     async function keepFluid() {
         const change = async (value) => {
             sharpness = value;
+            settings.set("sharpness_" + quality, value);
             layout();
             await wait(500);
             return await measureSpeed(3000);
@@ -502,7 +596,7 @@
         if (!window.RufflePlayer?.newest) return failed("ruffle.js did not load");
         player = window.RufflePlayer.newest().createPlayer();
         setQuality(quality);
-        game.append(player);
+        game.prepend(player); // behind the one that it replaces, if there is one
         // keepFluid() already deals with slow devices, this warning would only get in the way
         const style = document.createElement("style");
         style.textContent = "#hardware-acceleration-modal { display: none !important }";
@@ -526,14 +620,15 @@
             letterbox: "off",
             scale: "noScale",
             salign: "TL",
-            quality: "best",
+            quality: "high", // "best" takes twice the memory of the graphics card in some computers, and is not seen
             backgroundColor: "#1b2408",
             warnOnUnsupportedContent: false,
             logLevel: "error",
             maxExecutionDuration: 60, // seconds. Past them the game is stopped, and a slow phone needs its time
         }).then(() => {
             setSound(settings.get("sound", "1") === "1");
-            setTimeout(ready, 20000); // in case the game does not tell
+            const current = player;
+            setTimeout(() => { if (current === player) ready(); }, 20000); // in case the game does not tell
         }).catch(failed);
     }
     window.RufflePlayer = { ...window.RufflePlayer, config: { publicPath: "/client/ruffle/", polyfills: false } };

@@ -134,6 +134,13 @@ def remove_limits():
         if item["type"] == "u":
             item["building_limit_same_id"] = "-1"
 
+def remove_trees():
+    "The bulldozer takes away the oil, the steel and the gold that are in the way. With this, also the trees"
+    for item in __game_config["items"]:
+        properties = json.loads(item["properties"] or "{}")
+        if "resource" in properties and "bulldozable" not in properties:
+            item["properties"] = json.dumps({**properties, "bulldozable": "1"})
+
 print (" [+] Applying config patches...")
 patch_game_config()
 
@@ -146,6 +153,7 @@ remove_duplicate_items()
 print (" [+] Putting all the characters in the store...")
 sell_all_units()
 remove_limits()
+remove_trees()
 
 def get_game_config() -> dict:
     make_dynamic(__game_config)

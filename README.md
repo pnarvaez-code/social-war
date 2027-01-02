@@ -45,9 +45,13 @@ Then open `http://127.0.0.1:5055/`.
 | Move the map | Drag | Drag |
 | Zoom | Mouse wheel | Pinch |
 
-The ☰ button has full screen, sound, image quality and save and exit. The quality starts in *Ultra* and is the maximum: it lowers by itself while the device can not keep up with the game. If the graphics card gives up, the page saves and starts the game again.
+The ☰ button has full screen, sound, image quality and save and exit. The quality starts in *Ultra* and is the maximum: it lowers by itself while the device can not keep up with the game. Neither the quality nor the language load the page again. If the graphics card gives up, the page saves and starts the game again.
 
-Turrets and bunkers, like the walls, stay in the mouse to place several in a row. Click on an occupied place to stop.
+Everything is saved about a second after it is done, also when the page is closed. Without connection the page insists until the server answers.
+
+Turrets and bunkers, like the walls, stay in the mouse to place several in a row. Click on an occupied place to stop. Nothing can be built where the outline is red.
+
+The bulldozer (the arrow next to **BUILD**, *Remove*) also takes away the trees, in all your map.
 
 To move a building, click on it and on **MOVE**, and then on its new place.
 
@@ -86,7 +90,7 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 
 ### The page of the project
 
-`site/` is published at <https://pnarvaez-code.github.io/social-war> by `.github/workflows/pages.yml`, with every change in `main`. GitHub Pages can not run the game, which needs its server. For the page to have a *Play now* button, put the address of the game in the variable `GAME_URL` of the repository (*Settings > Secrets and variables > Actions > Variables*) and run the workflow again.
+`site/` is published at <https://pnarvaez-code.github.io/social-war> by `.github/workflows/pages.yml`, with every change in `main`. GitHub Pages can not run the game, which needs its server. Its *Play now* button goes to the address in `site/config.js`. To use another one without changing the file, put it in the variable `GAME_URL` of the repository (*Settings > Secrets and variables > Actions > Variables*) and run the workflow again.
 
 ## Development
 
@@ -94,10 +98,10 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 - `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
-  - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. With *Medium* or *Low* quality, or on a device with little memory, the game uses the original buildings and characters.
-  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, sells the wait of the missions and makes the game several times faster in battles.
+  - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. On a device with little memory, or for a day after the graphics card gives up, the game uses the original buildings and characters.
+  - `tools/patch_client.py` removes the *medium* quality that the original client imposes, and makes the zoom follow the mouse, shows the HD thumbnails, asks the server before attacking a player, fixes the dialogs of the missions, keeps the turrets in the mouse, does not build where the outline is red, sells the wait of the missions and makes the game several times faster in battles.
 
-- `effects.py` takes the glows, the blurs and the shadows away from the buildings and the characters when they are served: each one was drawn apart, hundreds of times per frame in a battle.
+- `effects.py` takes the glows, the blurs, the shadows and the special blend modes away from the buildings and the characters when they are served: each one was drawn apart, hundreds of times per frame in a battle.
 
 ## On archives and accessibility to digital heritage
 

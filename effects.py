@@ -3,6 +3,9 @@ Makes the animations of units, buildings and effects faster to draw, without cha
 
 The robots and the dragons have hundreds of glows and blurs. Each one is drawn apart, several times, in
 every frame: a battle with forty of them stopped the graphics of most computers.
+
+Some also have parts that mix with what is behind in a special way (overlay, multiply...). For each of those Ruffle
+draws the whole screen again. Mixed in the normal way they look almost the same.
 """
 import functools
 import struct
@@ -12,7 +15,8 @@ DEFINE_SPRITE, PLACE_OBJECT_3 = 39, 70
 SIZES = {0: 23, 1: 9, 2: 15, 3: 27, 6: 80} # Drop shadow, blur, glow, bevel and color matrix
 GRADIENTS, CONVOLUTION = (4, 7), 5
 GLOW, GLOW_FLAGS = 2, 14
-NORMAL, LAYER = 1, 2
+NORMAL = 1
+CHEAP = (4, 8, 9) # screen, add and subtract
 
 def _bits(data, at, end):
     end = min(end, len(data))
@@ -40,8 +44,7 @@ def _needed(kind, filter_):
     return kind not in (0, 1, GLOW) or kind == GLOW and filter_[GLOW_FLAGS] & 0x60 != 0x20
 
 def _place(data):
-    """PlaceObject3 without the filters that are not needed, nor the mode "layer", which also draws apart and looks
-    almost the same"""
+    "PlaceObject3 without special ways to mix and without the filters that are not needed"
     flags, more = data[0], data[1]
     if not more & 3:
         return data
@@ -76,7 +79,7 @@ def _place(data):
             kept.append(data[start - 1:at])
     filters = bytes([len(kept)]) + b"".join(kept) if kept else b""
     rest = data[at:]
-    if more & 2 and rest[0] == LAYER:
+    if more & 2 and rest[0] not in CHEAP:
         rest = bytes([NORMAL]) + rest[1:]
     return bytes([flags, more if kept else more & ~1]) + data[2:begin] + filters + rest
 

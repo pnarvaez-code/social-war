@@ -50,8 +50,9 @@ class ServerTest(unittest.TestCase):
     def params(self, userid, **more):
         return {"USERID": userid, "user_key": "1", "language": "en", **more}
 
-    def send_command(self, client, userid, *commands):
-        data = {"first_number": 1, "publishActions": 0, "ts": 0, "tries": 1, "accessToken": "", "commands": list(commands)}
+    def send_command(self, client, userid, *commands, number=None, tries=1):
+        self.number = number or getattr(self, "number", 0) + 1
+        data = {"first_number": self.number, "publishActions": 0, "ts": 0, "tries": tries, "accessToken": "", "commands": list(commands)}
         return client.post(DYNAMIC + "/command.php", data=self.params(userid, data="0" * 64 + ";" + json.dumps(data)), headers=PROXY)
 
     def test_signup_login_logout(self):
@@ -213,7 +214,7 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("pendingGrant", sessions.session(userid))
 
     def test_only_administrators(self):
-        player, userid = self.signup("Curioso")
+        player, userid = self.signup("Preguntón")
         for client in (player, server.app.test_client()):
             self.assertEqual(client.get("/admin", headers=PROXY).status_code, 401)
             self.assertEqual(self.grant(client, userid, cash="5"), 401)
@@ -367,6 +368,75 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(save["privateState"]["universe"]["level"], battles.FIRST_ISLAND - 1)
         self.assertEqual(save["maps"][0]["universAttackWin"], [])
         self.assertEqual(len(island()), 8)
+
+    def test_nothing_is_lost(self):
+        client, userid = self.signup("Constante")
+        map = sessions.session(userid)["maps"][0]
+        gold = map["gold"]
+        pay = [0, "nothing_else", [], [0, 0, -100, 0, 0, 0, 0, 0]]
+        index = next(iter(map["items"]))
+        def move(x):
+            return [0, "move", [int(index), x, 30, 0, ""], [0] * 8]
+
+        # The answer did not arrive, and the game sends it again: it is done only once
+        for tries in (1, 2, 3):
+            self.assertEqual(self.send_command(client, userid, pay, move(20), number=50, tries=tries).status_code, 200)
+            if tries == 1:
+                after = json.dumps(map["items"][index])
+                spent = gold - map["gold"]
+        self.assertEqual([spent, gold - map["gold"]], [100, 100])
+
+        # What fails does not take away what comes after
+        self.assertEqual(self.send_command(client, userid, [0, "move", [], [0] * 8], move(40)).status_code, 200)
+        self.assertEqual(map["items"][index][1:3], [40, 30])
+        self.assertNotEqual(json.dumps(map["items"][index]), after)
+        with open(os.path.join(sessions.SAVES_DIR, f"{userid}.save.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["maps"][0]["items"][index][1:3], [40, 30])
+
+    def test_wonders_run_out(self):
+        client, userid = self.signup("Maravilla")
+        map = sessions.session(userid)["maps"][0]
+        from engine import map_add_item
+        map_add_item(map, 9999, 66, 5, 5)
+        for times in (1, 2):
+            self.send_command(client, userid, [0, "collect", [9999], [0] * 8])
+            self.assertEqual(map["items"]["9999"][6]["cl"], times)
+        self.send_command(client, userid, [0, "reset_collect", [9999], [0] * 8])
+        self.assertEqual(map["items"]["9999"][6]["cl"], 0)
+
+    def test_trees_can_be_removed(self):
+        from get_game_config import get_attribute_from_item_id
+        for item in (905, 930, 931, 913):
+            self.assertIn("bulldozable", json.loads(get_attribute_from_item_id(item, "properties")))
+
+    def test_unknown_neighbor(self):
+        client, userid = self.signup("Explorador")
+        response = client.post(DYNAMIC + "/get_player_info.php", data=self.params(userid, user="nobody", map=0), headers=PROXY)
+        self.assertEqual(response.status_code, 404)
+
+    def test_no_special_blends(self):
+        # Each one made Ruffle draw the whole screen again
+        import effects
+        import struct
+        def modes(data, at):
+            while at < len(data):
+                head = struct.unpack_from("<H", data, at)[0]
+                code, size, at = head >> 6, head & 63, at + 2
+                if size == 63:
+                    size, at = struct.unpack_from("<I", data, at)[0], at + 4
+                body, at = data[at:at + size], at + size
+                if code == effects.DEFINE_SPRITE:
+                    yield from modes(body, 4)
+                elif code == effects.PLACE_OBJECT_3 and body[1] & 2:
+                    yield body
+        with open("assets_hd/sprites/1313_splinterMech.swf", "rb") as f:
+            original = f.read()
+        new = zlib.decompress(effects.simplify(original)[8:])
+        header = (5 + (new[0] >> 3) * 4 + 7) // 8 + 4
+        found = list(modes(new, header))
+        self.assertTrue(found)
+        for body in found: # Simplified again nothing changes, so they are already normal
+            self.assertEqual(effects._place(body), body)
 
     def test_fast_animations(self):
         # Flash 9 at most, units and buildings without the slow effects, and nothing else changes
@@ -699,7 +769,7 @@ class TextsTest(unittest.TestCase):
             page = f.read()
         self.assertEqual(page.count('<span lang="es">'), page.count('</span><span lang="en">'))
         with open("site/config.js", encoding="utf-8") as f: # The repository is public
-            self.assertIn('GAME_URL = "";', f.read())
+            self.assertRegex(f.read(), r'GAME_URL = "https://[a-z.]+/";\n$') # Never an IP address, nor a key
 
     def test_game_texts(self):
         import gettext

@@ -21,7 +21,8 @@ Builds the game client used by the page (assets_hd/flash/) from the original one
 
  - The bulldozer also works in the land that is not bought yet (see patch_placing).
 
- - It does not build where the outline is red (see ONLY_ON_LAND), nor stop saving (see patch_saving).
+ - It does not build where the outline is red (see ONLY_ON_LAND), nor stop saving (see patch_saving), nor leave a dialog that can not
+   be closed (see ALREADY_SHOWN).
 
  - Speed. Much less work per frame, above all in the battles (see CONSTRUCT_CHILDREN and what follows).
 
@@ -196,6 +197,7 @@ NAMES = {
     "setZoom": 821, "moveMap": 2150, "topX": 602, "topY": 594, "[index]": 65, "Array": 12,
     "ExternalInterface": 244, "PopUp": 85, "PopupAlert": 308, "callFunction": 478, "getParams": 104, "openPopup": 125,
     "'attackFriend": 13997, # a text
+    "instance": 373, "gameMode": 232, "GAME_MODE_NORMAL": 390,
     "getMaxTile": 19603, "ghostBuilding": 142, "bmd": 69, "BuildOutline.ghostBuilding": 349, "self": 95, "mc": 123, "BitmapClip.mc": 5172, "totalFrames": 888, "mcFire": 1226,
     "flamesState": 3043, "Constants": 4, "FLAME_NONE": 4457, "mcBubbleSpeech": 1186, "say": 820, "visible": 32, "'": 1,
     "TextFieldUtil": 36, "setHTML": 38, "Talk.field": 2343, "text": 261, "currentLetter": 5404, "substr": 881,
@@ -729,6 +731,35 @@ def patch_placing(abc, names):
 def patch_saving(abc):
     method = Method(abc, 1196, 102) # CommandManager.processCommandsTimeout
     method.skip(67, 92)
+    return method.save()
+
+# In the battles the game keeps the dialogs that are not important for later. If two came at once, as when the player
+# reaches a level, after closing one it also kept the other, which was already in the screen: it stayed there, over
+# everything, and its button did nothing. The ones that are in the screen have "instance"
+ALREADY_SHOWN = """
+    load 2
+    get instance
+    iftrue over
+"""
+# The building that is a present from level 5 on was looked for in the map of the battle, where it never is, and so it
+# was given again. Now it waits to be at home
+ONLY_AT_HOME = """
+    find Base
+    get Main
+    get gameMode
+    find Constants
+    get GAME_MODE_NORMAL
+    if_equal home
+    return
+  home:
+"""
+
+def patch_popups(abc):
+    method = Method(abc, 1238, 568) # PopupManager.doOpenPopup
+    method.insert(101, assemble(ALREADY_SHOWN, NAMES, 131 - 101))
+    abc = method.save()
+    method = Method(abc, 2361, 339) # IsoEngine.checkSpawnSoulMixer
+    method.insert(2, assemble(ONLY_AT_HOME, NAMES))
     return method.save()
 
 # Each mission can be played every four hours. The game only told how long to wait. Now it also offers to
@@ -1520,7 +1551,7 @@ def patch_store(abc, names):
 def patch_abc(abc):
     abc, names = add_constants(abc)
     abc = patch_thumbs(patch_panels(patch_store(abc, names), names), names)
-    abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_saving(patch_speed(patch_attack(patch_zoom(abc)))), names))), names)
+    abc = patch_missions(patch_areas(patch_dialogs(patch_placing(patch_popups(patch_saving(patch_speed(patch_attack(patch_zoom(abc))))), names))), names)
     abc = patch_attacks_left(abc, names)
     # The picture with the objects of the inventory was HD for a while, which broke the game (see make_hd_images).
     # With another address, the browsers that keep it do not use it

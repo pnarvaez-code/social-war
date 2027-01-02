@@ -436,7 +436,7 @@ class ServerTest(unittest.TestCase):
         found = list(modes(new, header))
         self.assertTrue(found)
         for body in found: # Simplified again nothing changes, so they are already normal
-            self.assertEqual(effects._place(body, False), body)
+            self.assertEqual(effects._place(body), body)
 
     def test_fast_animations(self):
         # Flash 9 at most, units and buildings without the slow effects, and nothing else changes
@@ -452,7 +452,7 @@ class ServerTest(unittest.TestCase):
                 response = client.get(url, headers=PROXY)
                 data = response.get_data()
                 self.assertEqual(data[3], min(9, original[3]), name)
-                expected = effects.simplify(original, glows=folder == "fx")
+                expected = effects.simplify(original) if folder == "sprites" else original
                 self.assertEqual(data[:3] + data[4:], expected[:3] + expected[4:], name)
                 again = client.get(url, headers={**PROXY, "If-None-Match": response.headers["ETag"]})
                 self.assertEqual(again.status_code, 304)

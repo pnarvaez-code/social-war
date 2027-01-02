@@ -16,6 +16,7 @@ SIZES = {0: 23, 1: 9, 2: 15, 3: 27, 6: 80} # Drop shadow, blur, glow, bevel and 
 GRADIENTS, CONVOLUTION = (4, 7), 5
 GLOW, GLOW_FLAGS = 2, 14
 NORMAL = 1
+CHEAP = (4, 8, 9) # screen, add and subtract
 
 def _bits(data, at, end):
     end = min(end, len(data))
@@ -42,8 +43,8 @@ def _needed(kind, filter_):
     "Those that change the colors, or that only leave the glow and not what glows"
     return kind not in (0, 1, GLOW) or kind == GLOW and filter_[GLOW_FLAGS] & 0x60 != 0x20
 
-def _place(data, glows):
-    "PlaceObject3 without special ways to mix and, unless the glows are wanted, without the filters that are not needed"
+def _place(data):
+    "PlaceObject3 without special ways to mix and without the filters that are not needed"
     flags, more = data[0], data[1]
     if not more & 3:
         return data
@@ -74,15 +75,15 @@ def _place(data, glows):
         else:
             size = SIZES[kind]
         at = start + size
-        if glows or _needed(kind, data[start:at]):
+        if _needed(kind, data[start:at]):
             kept.append(data[start - 1:at])
     filters = bytes([len(kept)]) + b"".join(kept) if kept else b""
     rest = data[at:]
-    if more & 2:
+    if more & 2 and rest[0] not in CHEAP:
         rest = bytes([NORMAL]) + rest[1:]
     return bytes([flags, more if kept else more & ~1]) + data[2:begin] + filters + rest
 
-def _tags(data, at, glows):
+def _tags(data, at):
     out = [data[:at]]
     while at < len(data):
         start, head = at, struct.unpack_from("<H", data, at)[0]
@@ -92,7 +93,7 @@ def _tags(data, at, glows):
             size = struct.unpack_from("<I", data, at)[0]
             at += 4
         body, at = data[at:at + size], at + size
-        new = _tags(body, 4, glows) if code == DEFINE_SPRITE else _place(body, glows) if code == PLACE_OBJECT_3 else body
+        new = _tags(body, 4) if code == DEFINE_SPRITE else _place(body) if code == PLACE_OBJECT_3 else body
         if new == body:
             out.append(data[start:at])
         else:
@@ -101,15 +102,15 @@ def _tags(data, at, glows):
             break
     return b"".join(out)
 
-def simplify(swf: bytes, glows: bool = False) -> bytes:
+def simplify(swf: bytes) -> bytes:
     body = zlib.decompress(swf[8:]) if swf[:1] == b"C" else swf[8:]
     header = ((body[0] >> 3) * 4 + 5 + 7) // 8 + 4 # The size of the picture, the speed and how many frames
-    new = _tags(body, header, glows)
+    new = _tags(body, header)
     if new == body:
         return swf
     return b"CWS" + swf[3:4] + struct.pack("<I", len(new) + 8) + zlib.compress(new, 1)
 
 @functools.lru_cache(maxsize=64)
-def simplified_file(path: str, modified: float, glows: bool = False) -> bytes:
+def simplified_file(path: str, modified: float) -> bytes:
     with open(path, "rb") as f:
-        return simplify(f.read(), glows)
+        return simplify(f.read())

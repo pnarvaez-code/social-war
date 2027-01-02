@@ -600,8 +600,11 @@ def fast_animation(directory, path):
     file = safe_join(directory, path)
     if not file or not os.path.isfile(file):
         abort(404)
-    # The shots, in fx/, are small and need their glow
-    data = bytearray(effects.simplified_file(file, os.path.getmtime(file), glows=not path.startswith("sprites/")))
+    if path.startswith("sprites/"): # The shots, in fx/, are small and need their glow and their colors
+        data = bytearray(effects.simplified_file(file, os.path.getmtime(file)))
+    else:
+        with open(file, "rb") as f:
+            data = bytearray(f.read())
     if data[3] > 9: # Signature (3 bytes), version, size (4), and the rest compressed
         data[3] = 9
     response = Response(bytes(data), mimetype="application/x-shockwave-flash")

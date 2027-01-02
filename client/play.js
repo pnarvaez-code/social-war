@@ -29,7 +29,7 @@
     // density: pixels drawn per CSS pixel. Ultra draws at least 4 pixels per CSS pixel and the
     // browser averages them, over the antialiasing the game already has.
     const QUALITY = {
-        ultra:  { density: (dpr) => Math.min(Math.max(dpr, 2), 3), pixels: 3840 * 2160 },
+        ultra:  { density: (dpr) => Math.min(Math.max(dpr, 2), 3), pixels: 3200 * 1800 }, // more needs over 500 MB in the graphics card
         high:   { density: (dpr) => Math.min(dpr, 2),              pixels: 2560 * 1440 },
         medium: { density: (dpr) => Math.min(dpr, 1.25),           pixels: 1920 * 1080 },
         low:    { density: () => MIN_DENSITY,                              pixels: 1280 * 720 },
@@ -96,7 +96,7 @@
 
     // With little memory, or after the game has stopped, the buildings and the characters are the small ones of the
     // original. It does not depend on the chosen quality, so that it can change without loading them again
-    const LIGHT = navigator.deviceMemory < 4 || quality === lowered;
+    let light = navigator.deviceMemory < 4 || quality === lowered;
 
     function chooseQuality(level) {
         settings.set("quality", level);
@@ -113,7 +113,7 @@
     window.fetch = async (resource, options) => {
         const url = typeof resource === "string" ? resource : resource.url ?? String(resource);
         if (url.includes("/sprites/")) {
-            const wanted = url + (url.includes("?") ? "&" : "?") + SPRITES + (LIGHT ? "&light" : "");
+            const wanted = url + (url.includes("?") ? "&" : "?") + SPRITES + (light ? "&light" : "");
             return realFetch(typeof resource === "string" ? wanted : new Request(wanted, resource), options);
         }
         if (!url.includes("/command.php")) return realFetch(resource, options);
@@ -240,7 +240,7 @@
             const text = (attack.won ? TEXTS.js_attack_won : TEXTS.js_attack_lost)
                 .replace("{name}", () => attack.name).replace("{gold}", attack.gold);
             // The game shows the results when it loads
-            toast(text, TEXTS.js_attack_see, () => saveAndThen(() => location.reload()));
+            toast(text, TEXTS.js_attack_see, startAgain);
         } catch { /* there will be another time */ }
     }
 
@@ -431,6 +431,15 @@
     if (!requestFullscreen && !standalone && /iPhone|iPad|iPod/.test(navigator.userAgent)) $("install-ios").hidden = false;
     document.body.classList.toggle("touch", matchMedia("(pointer: coarse)").matches);
 
+    // Installed, or in an APK, the back button of the phone would close the game: it opens and closes the menu.
+    // The browser only remembers a step that is made after the player touches something
+    if (standalone) {
+        const step = () => { if (!history.state?.game) history.pushState({ game: true }, ""); };
+        window.addEventListener("pointerup", step, { capture: true });
+        window.addEventListener("popstate", () => { if (menu.open) menu.close(); else menu.showModal(); });
+    }
+    navigator.serviceWorker?.register("/sw.js").catch(() => { /* only with https */ });
+
     /* ---------- Language ---------- */
 
     // Writes the texts of a page in the other, which is the same one in another language
@@ -462,7 +471,6 @@
             for (const id of ["menu", "menu-button", "skip-tutorial", "loader", "rotate"]) translate(page.getElementById(id), $(id));
             toast(TEXTS.js_changing_language);
             await restart();
-            watchTutorial();
         } while (language !== chosen());
         changing = false;
         document.body.classList.remove("changing");
@@ -495,9 +503,8 @@
         const response = await insist("/tutorial/skip", { method: "POST" }).catch(() => null);
         if (response?.ok) {
             const { robot } = await response.json();
-            await restart();
             Object.assign(GAME, { tutorial: false, robot });
-            watchTutorial();
+            await restart();
             $("toast").hidden = true;
         } else if (!response) toast(TEXTS.js_offline);
         changing = false;
@@ -508,26 +515,30 @@
 
     /* ---------- Start ---------- */
 
-    let started = false, onStart = null;
+    let started = false, playing = false;
+    const waiting = []; // those that wait for the game to start
     function ready() {
         if (started) return;
         started = true;
         loader.hidden = true;
         document.body.classList.add("playing");
-        if (onStart) return onStart();
+        for (const done of waiting.splice(0)) done();
         watchTutorial();
+        if (playing) return; // it has started again
+        playing = true;
         setTimeout(keepFluid, 5000);
         setInterval(checkNews, 60000);
     }
 
-    async function restart() {
+    // Without loading the page again. "broken" is whether the one that there is now can not be seen
+    async function restart(broken = false) {
         const old = player;
         started = false;
-        const loaded = new Promise((done) => { onStart = done; });
+        const loaded = new Promise((done) => waiting.push(done));
         // Two games at the same time are too much for the memory of a phone
-        if (document.body.classList.contains("touch")) {
+        if (broken || document.body.classList.contains("touch")) {
             loader.hidden = false;
-            old.remove();
+            try { old.remove(); } catch (error) { console.error(error); }
         } else {
             old.ruffle().volume = 0;
             old.ruffle().suspend();
@@ -536,6 +547,16 @@
         await loaded;
         await wait(1500); // until its map is drawn
         old.remove();
+    }
+
+    async function startAgain() {
+        if (changing) return;
+        changing = true;
+        document.body.classList.add("changing");
+        await saveAll();
+        await restart();
+        changing = false;
+        document.body.classList.remove("changing");
     }
 
     function failed(error) {
@@ -549,24 +570,44 @@
 
     /* ---------- If the game stops ---------- */
 
-    // If the graphics card runs out of memory, or Ruffle breaks, the picture stays still for ever. Then the
-    // page saves and starts again by itself, with one level of quality less for a day so that it does not repeat.
-    let recovering = false;
-    function recover(reason) {
+    // If the graphics card runs out of memory, or Ruffle breaks, the picture stays still for ever. Then the game is
+    // saved and starts again by itself, in the same page, with one level of quality less for a day so that it does
+    // not repeat. Phones also take the graphics away from what is behind another application: then it starts
+    // again when the player comes back, with the same quality.
+    let recovering = false, lastAway = -Infinity;
+    document.addEventListener("visibilitychange", () => { lastAway = performance.now(); });
+    const isAway = () => document.hidden || performance.now() - lastAway < 3000;
+
+    async function recover(reason) {
         if (recovering) return;
         recovering = true;
         console.error("The game stopped:", reason);
-        const levels = Object.keys(QUALITY), lower = levels[Math.min(levels.indexOf(quality) + 1, levels.length - 1)];
-        settings.set("lowered", lower);
-        settings.set("lowered_until", Date.now() + 24 * 60 * 60 * 1000);
-        const last = Number(settings.get("recovered", 0)), again = Date.now() - last < 30000;
-        settings.set("recovered", Date.now());
         $("loader-text").textContent = TEXTS.js_stopped;
         $("loader-hint").hidden = true;
         loader.hidden = false;
-        if (!again) return saveAndThen(() => location.reload());
-        failed(reason); // it has just been tried: let the player decide
-        $("loader-text").textContent = TEXTS.js_stopped;
+        const again = Date.now() - Number(settings.get("recovered", 0)) < 30000;
+        if (!isAway()) {
+            lowerQuality();
+            settings.set("recovered", Date.now());
+        }
+        if (again && !isAway()) { // it has just been tried: let the player decide
+            failed(reason);
+            $("loader-text").textContent = TEXTS.js_stopped;
+            return;
+        }
+        await saveAll();
+        while (document.hidden) await wait(500);
+        recovering = false; // the new one can also fail
+        await restart(true);
+    }
+
+    function lowerQuality() {
+        const levels = Object.keys(QUALITY), lower = levels[Math.min(levels.indexOf(quality) + 1, levels.length - 1)];
+        settings.set("lowered", lower);
+        settings.set("lowered_until", Date.now() + 24 * 60 * 60 * 1000);
+        quality = lower;
+        sharpness = 1;
+        light = true;
     }
 
     function watch() {
@@ -595,7 +636,7 @@
 
     // The chosen quality is the maximum. While the device can not keep up, the game is drawn with fewer
     // pixels, and with more again when there is time to spare. If that does not make it faster, because
-    // the drawing was not the problem, the sharpness is given back.
+    // the drawing was not the problem, the sharpness is given back, and it waits before trying again: each change is a small pause.
     const SLOW = 25, STEP = 0.75, MIN_SHARPNESS = 0.3; // the game runs at 30 frames per second
     async function keepFluid() {
         const change = async (value) => {
@@ -605,7 +646,7 @@
             await wait(500);
             return await measureSpeed(3000);
         };
-        let best = 0, pause = 15, nextDrop = 0, nextRise = 0;
+        let best = 0, pause = 60, nextDrop = 0, nextRise = 0;
         for (;;) {
             const speed = await measureSpeed(3000), before = sharpness, level = quality, now = performance.now() / 1000;
             if (speed === null) { await wait(1000); continue; }

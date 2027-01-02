@@ -1,16 +1,40 @@
 {
+    "id": "/",
     "name": "Social Wars",
     "short_name": "Social Wars",
+    "description": "Construye tu base, entrena tu ejército y ataca a otros jugadores.",
+    "lang": "es",
+    "dir": "ltr",
+    "categories": [
+        "games",
+        "strategy"
+    ],
     "start_url": "/",
     "scope": "/",
     "display": "fullscreen",
-    "display_override": ["fullscreen", "standalone"],
+    "display_override": [
+        "fullscreen",
+        "standalone"
+    ],
     "orientation": "landscape",
     "background_color": "#1b2408",
     "theme_color": "#1b2408",
     "icons": [
-        { "src": "/client/img/icon-192.png", "sizes": "192x192", "type": "image/png" },
-        { "src": "/client/img/icon-512.png", "sizes": "512x512", "type": "image/png" },
-        { "src": "/client/img/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+        {
+            "src": "/client/img/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "/client/img/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "/client/img/icon-maskable.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
     ]
 }

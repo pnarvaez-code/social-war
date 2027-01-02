@@ -1,0 +1,432 @@
+diff --git a/core/src/avm1/runtime.rs b/core/src/avm1/runtime.rs
+index 72a4f554..1a66b466 100644
+--- a/core/src/avm1/runtime.rs
++++ b/core/src/avm1/runtime.rs
+@@ -451,6 +451,10 @@ impl<'gc> Avm1<'gc> {
+         obj: DisplayObject<'gc>,
+         out: &mut Vec<DisplayObject<'gc>>,
+     ) {
++        // What is asleep has nothing of AVM1
++        if obj.base().is_asleep() {
++            return;
++        }
+         if let Some(parent) = obj.as_container() {
+             for child in parent.iter_render_list() {
+                 if child.avm1_pending_removal() {
+diff --git a/core/src/avm2/globals/array.rs b/core/src/avm2/globals/array.rs
+index 4c2fff98..0bcc37dc 100644
+--- a/core/src/avm2/globals/array.rs
++++ b/core/src/avm2/globals/array.rs
+@@ -1222,6 +1222,12 @@ pub fn sort_on<'gc>(
+         );
+     }
+ 
++    if let Some(unique_satisfied) =
++        sort_on_numbers(activation, &mut values, &field_names, first_option, &options)?
++    {
++        return sort_postprocess(activation, this, first_option, unique_satisfied, values);
++    }
++
+     let unique_satisfied = sort_inner(
+         activation,
+         &mut values,
+@@ -1264,6 +1270,64 @@ pub fn sort_on<'gc>(
+     sort_postprocess(activation, this, first_option, unique_satisfied, values)
+ }
+ 
++/// The usual case of `sort_on`, when all the fields are plain numbers: each one is read only once, and not
++/// in every comparison. The order is the same.
++///
++/// Returns `None`, without having changed anything, if it is not that case.
++fn sort_on_numbers<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    values: &mut Vec<(usize, Value<'gc>)>,
++    field_names: &[AvmString<'gc>],
++    first_option: SortOptions,
++    options: &[SortOptions],
++) -> Result<Option<bool>, Error<'gc>> {
++    let all_numeric = options.iter().all(|o| o.contains(SortOptions::NUMERIC));
++    if field_names.is_empty() || !all_numeric {
++        return Ok(None);
++    }
++
++    let mut keys = Vec::with_capacity(values.len() * field_names.len());
++    for (_, value) in values.iter() {
++        if matches!(value, Value::Undefined | Value::Null) {
++            return Ok(None);
++        }
++        for field_name in field_names {
++            let field = value.get_public_property(*field_name, activation)?;
++            keys.push(match field.normalize() {
++                // Bigger integers are compared in a special way in old movies, see `compare_numeric`
++                Value::Integer(i) if i.unsigned_abs() < 1 << 26 => i as f64,
++                Value::Number(n) if !n.is_nan() => n,
++                _ => return Ok(None),
++            });
++        }
++    }
++
++    let mut unique_sort_satisfied = true;
++    let mut order: Vec<usize> = (0..values.len()).collect();
++    qsort(&mut order, &mut |&a, &b| -> Result<Ordering, Error<'gc>> {
++        let fields = field_names.len();
++        let a = &keys[a * fields..][..fields];
++        let b = &keys[b * fields..][..fields];
++        for ((a, b), options) in a.iter().zip(b).zip(options) {
++            let ord = a.partial_cmp(b).unwrap_or(Ordering::Equal);
++            if ord != Ordering::Equal {
++                return Ok(if options.contains(SortOptions::DESCENDING) {
++                    ord.reverse()
++                } else {
++                    ord
++                });
++            }
++        }
++        unique_sort_satisfied = false;
++        Ok(Ordering::Equal)
++    })?;
++
++    *values = order.into_iter().map(|i| values[i]).collect();
++    Ok(Some(
++        !first_option.contains(SortOptions::UNIQUE_SORT) || unique_sort_satisfied,
++    ))
++}
++
+ /// Implements `Array.removeAt`
+ pub fn remove_at<'gc>(
+     activation: &mut Activation<'_, 'gc>,
+diff --git a/core/src/avm2/globals/flash/display/display_object.rs b/core/src/avm2/globals/flash/display/display_object.rs
+index b87ee606..8c20e054 100644
+--- a/core/src/avm2/globals/flash/display/display_object.rs
++++ b/core/src/avm2/globals/flash/display/display_object.rs
+@@ -49,6 +49,7 @@ pub fn initialize_for_allocator<'gc>(
+     // and consequently are observed to have their currentFrame lag one
+     // frame behind objects placed by the timeline (even if they were
+     // both placed in the same frame to begin with).
++    dobj.wake();
+     dobj.base().set_skip_next_enter_frame(true);
+     dobj.on_construction_complete(context);
+ 
+diff --git a/core/src/display_object.rs b/core/src/display_object.rs
+index 24250068..853404e2 100644
+--- a/core/src/display_object.rs
++++ b/core/src/display_object.rs
+@@ -698,6 +698,14 @@ impl<'gc> DisplayObjectBase<'gc> {
+         self.set_flag(DisplayObjectFlags::SKIP_NEXT_ENTER_FRAME, skip);
+     }
+ 
++    pub fn is_asleep(&self) -> bool {
++        self.contains_flag(DisplayObjectFlags::ASLEEP)
++    }
++
++    fn set_asleep(&self, value: bool) {
++        self.set_flag(DisplayObjectFlags::ASLEEP, value);
++    }
++
+     fn set_avm1_removed(&self, value: bool) {
+         self.set_flag(DisplayObjectFlags::AVM1_REMOVED, value);
+     }
+@@ -1956,6 +1964,10 @@ pub trait TDisplayObject<'gc>:
+         let had_parent = self.parent().is_some();
+         let write = Gc::write(context.gc(), self.base());
+         DisplayObjectBase::set_parent_ignoring_orphan_list(write, parent);
++        self.wake();
++        if let Some(parent) = parent {
++            parent.wake();
++        }
+         let parent_removed = had_parent && parent.is_none();
+ 
+         if parent_removed {
+@@ -2489,11 +2501,62 @@ pub trait TDisplayObject<'gc>:
+ 
+     /// Run any frame scripts (if they exist and this object needs to run them).
+     fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         if let Some(container) = self.as_container() {
+             for child in container.iter_render_list() {
+                 child.run_frame_scripts(context);
+             }
+         }
++        if let DisplayObject::LoaderDisplay(loader) = self.into() {
++            self.fall_asleep(!loader.base().should_skip_next_enter_frame());
++        }
++    }
++
++    /// Big movies have thousands of objects where nothing happens: stopped clips, with
++    /// shapes and bitmaps. Each frame walks them three times, to do nothing. When that
++    /// is so for an object and for everything inside it, it falls asleep, and the walks
++    /// skip it until `wake` is called.
++    ///
++    /// `idle` is whether nothing happens in this object, apart from its children.
++    ///
++    /// If an object is asleep, so is everything inside it.
++    #[no_dynamic]
++    fn fall_asleep(self, idle: bool) {
++        let asleep = idle
++            && self
++                .as_container()
++                .is_none_or(|c| c.iter_render_list().all(|child| child.is_inert()));
++        self.base().set_asleep(asleep);
++    }
++
++    /// Whether the next frame will do nothing in this object nor inside it.
++    #[no_dynamic]
++    fn is_inert(self) -> bool {
++        match self.into() {
++            // They only have to be constructed
++            DisplayObject::Graphic(_)
++            | DisplayObject::Bitmap(_)
++            | DisplayObject::MorphShape(_)
++            | DisplayObject::Text(_)
++            | DisplayObject::EditText(_) => {
++                self.movie().is_action_script_3() && self.object2().is_some()
++            }
++            _ => self.base().is_asleep(),
++        }
++    }
++
++    /// Has to be called when something changes that matters to the next frame.
++    #[no_dynamic]
++    fn wake(self) {
++        let mut next: Option<DisplayObject<'gc>> = Some(self.into());
++        while let Some(object) = next
++            && object.base().is_asleep()
++        {
++            object.base().set_asleep(false);
++            next = object.parent();
++        }
+     }
+ 
+     /// Called before the child is about to be rendered.
+@@ -3059,6 +3122,10 @@ bitflags! {
+         /// events before removing it. Removing it again with these methods in
+         /// the meantime throws an error.
+         const BEING_REMOVED_BY_AVM2   = 1 << 17;
++
++        /// Nothing happens in this object, nor in anything that it contains, when a
++        /// frame runs: see `TDisplayObject::fall_asleep`.
++        const ASLEEP                  = 1 << 18;
+     }
+ }
+ 
+diff --git a/core/src/display_object/loader_display.rs b/core/src/display_object/loader_display.rs
+index 94b7ee8c..14f3f872 100644
+--- a/core/src/display_object/loader_display.rs
++++ b/core/src/display_object/loader_display.rs
+@@ -97,10 +97,14 @@ impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
+     }
+ 
+     fn enter_frame(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         let skip_frame = self.base().should_skip_next_enter_frame();
+         for child in self.iter_render_list() {
+             // See MovieClip::enter_frame for an explanation of this.
+             if skip_frame {
++                child.wake();
+                 child.base().set_skip_next_enter_frame(true);
+             }
+             child.enter_frame(context);
+@@ -109,6 +113,9 @@ impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
+     }
+ 
+     fn construct_frame(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         for child in self.iter_render_list() {
+             child.construct_frame(context);
+         }
+diff --git a/core/src/display_object/movie_clip.rs b/core/src/display_object/movie_clip.rs
+index efde9c2d..fe3edfd3 100644
+--- a/core/src/display_object/movie_clip.rs
++++ b/core/src/display_object/movie_clip.rs
+@@ -374,6 +374,7 @@ impl<'gc> MovieClip<'gc> {
+         is_root: bool,
+         loader_info: Option<LoaderInfoObject<'gc>>,
+     ) {
++        self.wake();
+         let write = Gc::write(context.gc(), self.0);
+ 
+         let movie = movie.unwrap_or_else(|| {
+@@ -828,6 +829,7 @@ impl<'gc> MovieClip<'gc> {
+     }
+ 
+     pub fn set_has_pending_script(self, value: bool) {
++        self.wake();
+         self.0.has_pending_script.set(value);
+     }
+ 
+@@ -836,6 +838,7 @@ impl<'gc> MovieClip<'gc> {
+     }
+ 
+     pub fn set_last_queued_script_frame(self, frame: Option<FrameNumber>) {
++        self.wake();
+         self.0.last_queued_script_frame.set(frame);
+     }
+ 
+@@ -857,6 +860,7 @@ impl<'gc> MovieClip<'gc> {
+     }
+ 
+     pub fn play(self) {
++        self.wake();
+         self.0.play()
+     }
+ 
+@@ -905,6 +909,7 @@ impl<'gc> MovieClip<'gc> {
+     /// This is treated as an 'explicit' goto: frame scripts and other frame
+     /// lifecycle events will be retriggered.
+     pub fn goto_frame(self, context: &mut UpdateContext<'gc>, goto_info: GotoInfo) {
++        self.wake();
+         // Clamp frame number in bounds.
+         let goto_info = GotoInfo {
+             frame: goto_info.frame.max(1),
+@@ -2151,6 +2156,7 @@ impl<'gc> MovieClip<'gc> {
+         callable: Option<Avm2Object<'gc>>,
+         context: &mut UpdateContext<'gc>,
+     ) {
++        self.wake();
+         let current_frame = self.current_frame();
+ 
+         let write = unlock!(Gc::write(context.gc(), self.0), MovieClipData, cell);
+@@ -2517,6 +2523,31 @@ impl<'gc> MovieClip<'gc> {
+         }
+     }
+ 
++    /// Whether the next frame will do nothing here, apart from the children.
++    /// What changes any of this has to call `wake`.
++    fn is_idle(self) -> bool {
++        let frame = self.0.current_frame.get();
++        let has_script = self.has_frame_script(frame);
++
++        !self.playing()
++            && self.initialized()
++            && self.0.object2.get().is_some()
++            && self.movie().is_action_script_3()
++            && !self.base().should_skip_next_enter_frame()
++            && !self.0.flags.get().intersects(
++                MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT
++                    | MovieClipFlags::LOOP_QUEUED
++                    | MovieClipFlags::RUNNING_CONSTRUCT_FRAME,
++            )
++            // The script of this frame has already run, and will not run again
++            && self.has_pending_script() == has_script
++            && (!has_script
++                || self.0.queued_script_frame.get() == frame
++                    && self.last_queued_script_frame() == Some(frame))
++            && self.0.queued_goto.get().is_none()
++            && self.0.queued_tags.borrow().is_empty()
++    }
++
+     fn check_has_pending_script(self) {
+         let has_pending_script = self.has_frame_script(self.0.current_frame.get());
+         self.set_has_pending_script(has_pending_script);
+@@ -2537,6 +2568,9 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
+     }
+ 
+     fn enter_frame(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         let skip_frame = self.base().should_skip_next_enter_frame();
+         //Child removals from looping gotos appear to resolve in reverse order.
+         for child in self.iter_render_list().rev() {
+@@ -2551,6 +2585,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
+                 // executing parent can add a child that should have its first frame skipped.
+ 
+                 // FIXME - does this propagate through non-movie-clip children (Loader/Button)?
++                child.wake();
+                 child.base().set_skip_next_enter_frame(true);
+             }
+             child.enter_frame(context);
+@@ -2590,6 +2625,9 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
+ 
+     /// Construct objects placed on this frame.
+     fn construct_frame(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         // AVM1 code expects to execute in line with timeline instructions, so
+         // it's exempted from frame construction.
+         if self.movie().is_action_script_3()
+@@ -2654,11 +2692,16 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
+     }
+ 
+     fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
++        if self.base().is_asleep() {
++            return;
++        }
+         self.run_local_frame_scripts(context);
+ 
+         for child in self.iter_render_list() {
+             child.run_frame_scripts(context);
+         }
++
++        self.fall_asleep(self.is_idle());
+     }
+ 
+     fn render_self(self, context: &mut RenderContext<'_, 'gc>) {
+diff --git a/core/src/frame_lifecycle.rs b/core/src/frame_lifecycle.rs
+index 91bdb52d..8a2320bd 100644
+--- a/core/src/frame_lifecycle.rs
++++ b/core/src/frame_lifecycle.rs
+@@ -129,6 +129,7 @@ pub fn run_inner_goto_frame<'gc>(
+     if initial_clip.swf_version() <= 9 && initial_clip.movie().is_action_script_3() {
+         // We skip the next `enter_frame` call, so that we will still run the framescripts
+         // queued for our target frame.
++        initial_clip.wake();
+         initial_clip.base().set_skip_next_enter_frame(true);
+ 
+         return;
+diff --git a/core/src/loader.rs b/core/src/loader.rs
+index 4abb8398..4d8e79e6 100644
+--- a/core/src/loader.rs
++++ b/core/src/loader.rs
+@@ -2115,6 +2115,7 @@ impl<'gc> MovieLoader<'gc> {
+             // and consequently are observed to have their currentFrame lag one
+             // frame behind objects placed by the timeline (even if they were
+             // both placed in the same frame to begin with).
++            mc.wake();
+             mc.base().set_skip_next_enter_frame(true);
+ 
+             let movie = movie.unwrap();
+diff --git a/core/src/player.rs b/core/src/player.rs
+index 5566a440..1886a2af 100644
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -379,6 +379,9 @@ pub struct Player {
+     mouse_cursor: MouseCursor,
+     mouse_cursor_needs_check: bool,
+ 
++    /// How many updates have come without the mouse having moved, see `update`.
++    idle_mouse_updates: u8,
++
+     system: SystemProperties,
+ 
+     page_url: Option<String>,
+@@ -2382,7 +2385,13 @@ impl Player {
+         self.mutate_with_update_context(|context| {
+             Self::update_drag(context);
+         });
+-        self.update_mouse_state(EnumSet::empty(), false, &mut false);
++        // Finding out what is under the mouse walks all the objects. While the mouse is
++        // still that seldom changes, so on the web, where a frame has less time, it is
++        // not done in every update. Each event of the mouse does it anyway.
++        self.idle_mouse_updates = (self.idle_mouse_updates + 1) % 4;
++        if self.idle_mouse_updates == 0 || !cfg!(target_family = "wasm") {
++            self.update_mouse_state(EnumSet::empty(), false, &mut false);
++        }
+ 
+         // GC
+         self.gc_arena.borrow_mut().collect_debt();
+@@ -3063,6 +3072,7 @@ impl PlayerBuilder {
+                 mouse_position: Point::ZERO,
+                 mouse_cursor: MouseCursor::Arrow,
+                 mouse_cursor_needs_check: false,
++                idle_mouse_updates: 0,
+ 
+                 // Misc. state
+                 // TODO: AVM1 and AVM2 use separate RNGs (though algorithm is same), so this is technically incorrect.

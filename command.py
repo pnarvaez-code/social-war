@@ -5,7 +5,7 @@ import battles
 from sessions import session, save_session, lock
 from get_game_config import get_name_from_item_id, get_attribute_from_item_id, get_attribute_from_goal_id, get_xp_from_level, get_weekly_reward_length, get_inventory_item_name, get_collection_name, get_collection_prize, get_premium_days
 from constants import Constant
-from engine import timestamp_now, apply_resources, map_add_item, map_add_item_from_item, map_get_item, map_pop_item, map_delete_item, push_unit, pop_unit, add_store_item, remove_store_item, bought_unit_add, last_purchase_set, unit_collection_complete, set_goals, inventory_set, inventory_add, inventory_remove, add_click, activate_item_click, buy_si_help, finish_si, push_dead_unit, resurrect_hero, push_queue_unit, pop_queue_unit, map_lose_item, push_queue_unit2
+from engine import timestamp_now, apply_resources, map_add_item, map_add_item_from_item, map_get_item, map_pop_item, map_delete_item, push_unit, pop_unit, add_store_item, remove_store_item, bought_unit_add, last_purchase_set, unit_collection_complete, set_goals, inventory_set, inventory_add, inventory_remove, add_click, activate_item_click, buy_si_help, finish_si, push_dead_unit, resurrect_hero, push_queue_unit, pop_queue_unit, map_lose_item, push_queue_unit2, complete_tutorial, TUTORIAL_ROBOTS
 from math import ceil
 
 __last_packets = {} # USERID: what was sent, and at which try
@@ -73,6 +73,8 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
             bought_unit_add(save, item_id)
         if len(args) > 8: # Not when it was free
             last_purchase_set(save, item_id, args[8])
+        elif item_id in TUTORIAL_ROBOTS:
+            save.pop("robot_pending", None)
 
         map_add_item(map, item_index, item_id, x, y, orientation=orientation, player=playerID)
 
@@ -84,7 +86,7 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
         print("Tutorial step", tutorial_step, "reached.")
         if tutorial_step >= 25 or tutorial_step == 15:
             print("Tutorial COMPLETED!")
-            save["playerInfo"]["completed_tutorial"] = 1
+            complete_tutorial(save)
         return
     
     elif cmd == "set_goals":

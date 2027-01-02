@@ -233,6 +233,13 @@ def map_lose_item(map: dict, privateState: dict, item: int, quantity: int):
         qty -= 1
 
 TUTORIAL_TREE = 905
+TUTORIAL_ROBOTS = (1062, 1073, 1168)
+
+def complete_tutorial(save: dict):
+    "At the end the player chooses a robot. Until they have it, it is offered (see command.py, and offerRobot in client/play.js)"
+    if not save["playerInfo"]["completed_tutorial"]:
+        save["playerInfo"]["completed_tutorial"] = 1
+        save["robot_pending"] = True
 
 def tutorial_pending(save: dict) -> bool:
     """
@@ -244,7 +251,7 @@ def tutorial_pending(save: dict) -> bool:
     if any(item[0] == TUTORIAL_TREE for item in save["maps"][0]["items"].values()):
         return True
     print("Tutorial COMPLETED, it can not be done again")
-    save["playerInfo"]["completed_tutorial"] = 1
+    complete_tutorial(save)
     return False
 
 def reset_stuff(save: dict):

@@ -475,9 +475,13 @@
     const skip = $("skip-tutorial");
     function watchTutorial() {
         skip.hidden = !GAME.tutorial;
-        if (skip.hidden) return;
-        try { GAME.tutorial = !Array.isArray(player.zoomMap?.([1])); } catch { /* not loaded yet */ }
         clearTimeout(tutorialTimer);
+        if (!GAME.tutorial && !GAME.robot) return;
+        try {
+            const done = Array.isArray(player.zoomMap?.([GAME.tutorial ? 1 : 0]));
+            if (done && GAME.tutorial) GAME.tutorial = false;
+            else if (done) GAME.robot = false; // the game has offered them the robot of the end of the tutorial
+        } catch { /* not loaded yet */ }
         tutorialTimer = setTimeout(watchTutorial, 2000);
     }
     let tutorialTimer;
@@ -490,8 +494,9 @@
         await saveAll();
         const response = await insist("/tutorial/skip", { method: "POST" }).catch(() => null);
         if (response?.ok) {
+            const { robot } = await response.json();
             await restart();
-            GAME.tutorial = false;
+            Object.assign(GAME, { tutorial: false, robot });
             watchTutorial();
             $("toast").hidden = true;
         } else if (!response) toast(TEXTS.js_offline);

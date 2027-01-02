@@ -170,6 +170,11 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(unit["min_level"], "0", unit["name"])
             self.assertIn(unit["subcategory2_id"], tabs, unit["name"])
             self.assertTrue(json.loads(unit["costs"]), unit["name"])
+        # The tutorial points at the first thing of the army, which has to be the Academy I
+        army = [item for item in config["items"] if item["category_id"] == "3" and item["in_store"] == "1"]
+        first = sorted(army, key=lambda item: int(item["display_order"]))[:2]
+        self.assertEqual(first[0]["id"], "30")
+        self.assertLess(int(first[0]["display_order"]), int(first[1]["display_order"]))
 
     def test_no_limits(self):
         config = json.loads(server.get_game_config_json())
@@ -647,8 +652,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(client.get("/tutorial/skip", headers=PROXY).status_code, 405)
         self.assertEqual(server.app.test_client().post("/tutorial/skip", headers=PROXY).status_code, 403)
         self.assertEqual(done(userid), 0)
-        self.assertEqual(client.post("/tutorial/skip", headers=PROXY).status_code, 204)
+        self.assertFalse(page(client)["robot"])
+        self.assertEqual(client.post("/tutorial/skip", headers=PROXY).get_json(), {"robot": True})
         self.assertFalse(page(client)["tutorial"])
+        # The robot of the end is offered until they choose one. Others that they pay for do not count
+        buy = lambda *more: self.send_command(client, userid, [0, "buy", [900, 1168, 50, 50, 1, 0, 0, "n", *more], [0] * 8])
+        buy({"c": 1})
+        self.assertTrue(page(client)["robot"])
+        buy()
+        self.assertFalse(page(client)["robot"])
+        self.assertEqual(client.post("/tutorial/skip", headers=PROXY).get_json(), {"robot": False})
         with open(os.path.join(bundle.SAVES_DIR, f"{userid}.save.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["playerInfo"]["completed_tutorial"], 1)
         # Without the tree that it asks to cut, the tutorial would never go on

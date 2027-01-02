@@ -222,6 +222,7 @@ NAMES = {
     "canPerformAction": 12367, "launchAttack": 15922, "refreshNumAttacks": 10000, "current_player": 1023, "user_id": 1608,
     "friend": 2582, "attackFriend": 15115, "onGeneralMapLoaded": 15092, "'fbid": 2035, "'attacks": 6345, "max": 282,
     "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
+    "PopupSelectRobot": 3875, "PopupManager": 268, "PRIORITY_HIGH": 374,
     "objAstar": 378, "isWalkable": 904, "EI_MAP_WIDTH": 74, "managerParticles": 327, "getStage": 81, "addText": 1098,
 }
 
@@ -308,6 +309,7 @@ ZOOM_MAP_METHOD, ZOOM_MAP_LENGTH = 164, 362
 # moveMap only moves whole pixels, and otherwise the errors would add up.
 # Returns -1 during the tutorial (which needs the map still) and nothing if the map is locked.
 # The mouse wheel also calls it, with an event, and is ignored.
+# zoomMap([0]) lets the player choose the robot that is a present at the end of the tutorial, for who skipped it, and returns [].
 ZOOM_MAP = """
     this
     pushscope
@@ -335,7 +337,24 @@ ZOOM_MAP = """
     get dragEnabled
     iffalse locked
 
-  free:                     // zoom = currentZoom * times, between MIN_ZOOM and MAX_ZOOM
+  free:
+    arg
+    byte 0
+    get [index]
+    byte 0
+    equals
+    iffalse zoom
+    find Base
+    get PopUp
+    find PopupSelectRobot
+    callvalue getParams 0
+    find PopupManager
+    get PRIORITY_HIGH
+    call openPopup 2
+    array 0
+    returnvalue
+
+  zoom:                     // zoom = currentZoom * times, between MIN_ZOOM and MAX_ZOOM
     this
     get currentZoom
     arg

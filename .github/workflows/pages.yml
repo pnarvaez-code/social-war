@@ -26,7 +26,8 @@ jobs:
         with:
           sparse-checkout: site
           filter: blob:none
-      - name: Address of the game
+      - name: Another address of the game
+        if: vars.GAME_URL
         env:
           GAME_URL: ${{ vars.GAME_URL }}
         run: jq -rn '"const GAME_URL = \(env.GAME_URL // "" | tojson);"' > site/config.js

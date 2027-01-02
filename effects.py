@@ -3,6 +3,9 @@ Makes the animations of units, buildings and effects faster to draw, without cha
 
 The robots and the dragons have hundreds of glows and blurs. Each one is drawn apart, several times, in
 every frame: a battle with forty of them stopped the graphics of most computers.
+
+Some also have parts that mix with what is behind in a special way (overlay, multiply...). For each of those Ruffle
+draws the whole screen again. Mixed in the normal way they look almost the same.
 """
 import functools
 import struct
@@ -12,7 +15,7 @@ DEFINE_SPRITE, PLACE_OBJECT_3 = 39, 70
 SIZES = {0: 23, 1: 9, 2: 15, 3: 27, 6: 80} # Drop shadow, blur, glow, bevel and color matrix
 GRADIENTS, CONVOLUTION = (4, 7), 5
 GLOW, GLOW_FLAGS = 2, 14
-NORMAL, LAYER = 1, 2
+NORMAL = 1
 
 def _bits(data, at, end):
     end = min(end, len(data))
@@ -39,9 +42,8 @@ def _needed(kind, filter_):
     "Those that change the colors, or that only leave the glow and not what glows"
     return kind not in (0, 1, GLOW) or kind == GLOW and filter_[GLOW_FLAGS] & 0x60 != 0x20
 
-def _place(data):
-    """PlaceObject3 without the filters that are not needed, nor the mode "layer", which also draws apart and looks
-    almost the same"""
+def _place(data, glows):
+    "PlaceObject3 without special ways to mix and, unless the glows are wanted, without the filters that are not needed"
     flags, more = data[0], data[1]
     if not more & 3:
         return data
@@ -72,15 +74,15 @@ def _place(data):
         else:
             size = SIZES[kind]
         at = start + size
-        if _needed(kind, data[start:at]):
+        if glows or _needed(kind, data[start:at]):
             kept.append(data[start - 1:at])
     filters = bytes([len(kept)]) + b"".join(kept) if kept else b""
     rest = data[at:]
-    if more & 2 and rest[0] == LAYER:
+    if more & 2:
         rest = bytes([NORMAL]) + rest[1:]
     return bytes([flags, more if kept else more & ~1]) + data[2:begin] + filters + rest
 
-def _tags(data, at):
+def _tags(data, at, glows):
     out = [data[:at]]
     while at < len(data):
         start, head = at, struct.unpack_from("<H", data, at)[0]
@@ -90,7 +92,7 @@ def _tags(data, at):
             size = struct.unpack_from("<I", data, at)[0]
             at += 4
         body, at = data[at:at + size], at + size
-        new = _tags(body, 4) if code == DEFINE_SPRITE else _place(body) if code == PLACE_OBJECT_3 else body
+        new = _tags(body, 4, glows) if code == DEFINE_SPRITE else _place(body, glows) if code == PLACE_OBJECT_3 else body
         if new == body:
             out.append(data[start:at])
         else:
@@ -99,15 +101,15 @@ def _tags(data, at):
             break
     return b"".join(out)
 
-def simplify(swf: bytes) -> bytes:
+def simplify(swf: bytes, glows: bool = False) -> bytes:
     body = zlib.decompress(swf[8:]) if swf[:1] == b"C" else swf[8:]
     header = ((body[0] >> 3) * 4 + 5 + 7) // 8 + 4 # The size of the picture, the speed and how many frames
-    new = _tags(body, header)
+    new = _tags(body, header, glows)
     if new == body:
         return swf
     return b"CWS" + swf[3:4] + struct.pack("<I", len(new) + 8) + zlib.compress(new, 1)
 
 @functools.lru_cache(maxsize=64)
-def simplified_file(path: str, modified: float) -> bytes:
+def simplified_file(path: str, modified: float, glows: bool = False) -> bytes:
     with open(path, "rb") as f:
-        return simplify(f.read())
+        return simplify(f.read(), glows)

@@ -36,7 +36,7 @@ def get_neighbor_info(userid, map_number):
         print(f"USERID {userid} not found.")
         return ""
     _map_number = map_number
-    if not map_number:
+    if not map_number or not 0 <= map_number < len(_session["maps"]):
         _map_number = 0
     neighbor_info = {
         "result": "ok",

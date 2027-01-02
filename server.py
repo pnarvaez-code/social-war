@@ -536,6 +536,7 @@ def play():
             "dailyBonus": "0",
             "friendsInfo": json.dumps(fb_friends_str(USERID)),
             "serverTime": str(timestamp_now()),
+            "push_time": "3", # seconds between savings, the least that the game admits
             "forceSyncError": "1",
             "forceAttackReload": "0",
             "forceQuestReload": "0",
@@ -599,11 +600,8 @@ def fast_animation(directory, path):
     file = safe_join(directory, path)
     if not file or not os.path.isfile(file):
         abort(404)
-    if path.startswith("sprites/"): # The shots, in fx/, are small and need their glow
-        data = bytearray(effects.simplified_file(file, os.path.getmtime(file)))
-    else:
-        with open(file, "rb") as f:
-            data = bytearray(f.read())
+    # The shots, in fx/, are small and need their glow
+    data = bytearray(effects.simplified_file(file, os.path.getmtime(file), glows=not path.startswith("sprites/")))
     if data[3] > 9: # Signature (3 bytes), version, size (4), and the rest compressed
         data[3] = 9
     response = Response(bytes(data), mimetype="application/x-shockwave-flash")
@@ -684,7 +682,8 @@ def get_player_info_response():
     else:
         print(f"[VISIT] USERID {USERID} visiting user: {user}.")
         with saves_lock:
-            return jsonify(get_neighbor_info(user, map))
+            info = get_neighbor_info(user, map)
+            return jsonify(info) if info else ("", 404)
     
 ## AUCTION HOUSE
 

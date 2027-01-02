@@ -1,2 +1,2 @@
-// The address of the game. .github/workflows/pages.yml writes it, from the variable GAME_URL of the repository
-const GAME_URL = "";
+// The address of the game, for the button to play. The variable GAME_URL of the repository, if there is one, replaces it
+const GAME_URL = "https://socialwar.duckdns.org/";

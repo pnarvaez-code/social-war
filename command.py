@@ -1,4 +1,5 @@
 import json
+import traceback
 
 import battles
 from sessions import session, save_session, lock
@@ -7,17 +8,27 @@ from constants import Constant
 from engine import timestamp_now, apply_resources, map_add_item, map_add_item_from_item, map_get_item, map_pop_item, map_delete_item, push_unit, pop_unit, add_store_item, remove_store_item, bought_unit_add, last_purchase_set, unit_collection_complete, set_goals, inventory_set, inventory_add, inventory_remove, add_click, activate_item_click, buy_si_help, finish_si, push_dead_unit, resurrect_hero, push_queue_unit, pop_queue_unit, map_lose_item, push_queue_unit2
 from math import ceil
 
+__last_packets = {} # USERID: what was sent, and at which try
+
+def is_repeated(USERID, data) -> bool:
+    """The game sends the same packet up to three times if the answer does not arrive, for instance when the phone
+    loses the connection, and the page also insists with each one (client/play.js). It has to be done only once, or
+    the player would pay each time"""
+    tries, sent = int(data["tries"]), data["ts"]
+    packet = (data["first_number"], json.dumps(data["commands"]))
+    last, last_tries, last_sent = __last_packets.get(USERID, (None, 1, None))
+    __last_packets[USERID] = (packet, tries, sent)
+    return packet == last and (tries > 1 or last_tries > 1 or sent == last_sent)
+
 def command(USERID, data):
-    first_number = data["first_number"]
-    publishActions = data["publishActions"]
-    timestamp = data["ts"]
-    tries = data["tries"]
-    accessToken = data["accessToken"]
     commands = data["commands"]
 
     # print(f"Number of commands to execute: {len(commands)}")
 
     with lock:
+        if is_repeated(USERID, data):
+            print(f" [+] Packet of USERID {USERID} already done, it was sent again")
+            return
         run_commands(USERID, commands)
         save_session(USERID) # Save session
 
@@ -33,7 +44,12 @@ def run_commands(USERID, commands):
         # print(f"args = {comm[2]}")
         # print(f"resources_changed = {comm[3]}") # So this seems to be resource modifications, because some commands don't send any args, like weekly_reward and set_variables
 
-        do_command(USERID, map_id, cmd, args, resources_changed)
+        # One that fails does not stop the others. The game would send them all again, and then stop
+        try:
+            do_command(USERID, map_id, cmd, args, resources_changed)
+        except Exception:
+            print(f"Error in command '{cmd}' -> args", args)
+            traceback.print_exc()
 
 def do_command(USERID, map_id, cmd, args, resources_changed):
     save = session(USERID)
@@ -160,6 +176,9 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
 
         # Update collect timers
         item[3] = time_now
+        # The wonders run out. The game forgot how many times they gave when it loaded again
+        if int(get_attribute_from_item_id(item[0], "max_collects") or 0) > 0:
+            item[6]["cl"] = int(item[6].get("cl") or 0) + 1
 
         print("Collect", str(get_name_from_item_id(item[0])))
     
@@ -880,7 +899,7 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
         
         # Lost units
         privateState = save["privateState"]
-        for unit in attacker_units:
+        for unit in attacker_units or []:
             # item_id (not on map), sent_to_battle, A, B 
             lost = max(0, unit[2] - unit[3]) # number of loses is A - B
             if lost > 0:
@@ -888,7 +907,7 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
                 print(f"Lost {lost} {get_name_from_item_id(unit[0])}(s)")
                 map_lose_item(map, privateState, unit[0], lost)
 
-        if "name" in victim:
+        if victim and "name" in victim:
             name = victim["name"]
             if win:
                 print(f"Won battle against {name}")
@@ -995,6 +1014,50 @@ def do_command(USERID, map_id, cmd, args, resources_changed):
             questTimes[key] = max(0, questTimes[key] - seconds)
 
         print(f"Fast forwarded {seconds} seconds")
+
+    elif cmd == "set_strategy": # How the base defends itself
+        save["privateState"]["strategy"] = args[0]
+        print("Defensive strategy", args[0])
+
+    elif cmd == "reset_collect": # Pays to get more from a wonder
+        item = map_get_item(map, args[0])
+        if not item:
+            print("Error: item not found.")
+            return
+
+        item[3] = time_now
+        item[6]["cl"] = 0
+        print("Reactivated", str(get_name_from_item_id(item[0])))
+
+    elif cmd == "assist_neighbor":
+        # The game lets help each neighbor once a day
+        assists = save["privateState"].get("neighborAssists")
+        if not isinstance(assists, dict): # An empty one may be a list
+            assists = save["privateState"]["neighborAssists"] = {}
+        assists[str(args[0])] = time_now
+        print("Helped neighbor", args[0])
+
+    elif cmd == "premium_upgrade":
+        item = map_pop_item(map, args[0])
+        if not item:
+            print("Error: item not found.")
+            return
+
+        map_add_item(map, args[1], args[2], item[1], item[2], orientation=item[4])
+        if int(args[3]) < 0: # There is nothing left to build
+            activate_item_click(map_get_item(map, args[1]))
+        print("Upgraded to", str(get_name_from_item_id(args[2])))
+
+    elif cmd == "clear_message":
+        save["privateState"]["message"] = None
+        print("Message read")
+
+    elif cmd == "first_time_alliance":
+        save["privateState"]["firstTimeAlliance"] = 1
+        print("Alliances presented")
+
+    elif cmd in ("buy_resources", "exchange_cash", "finish_building", "assist_receive"):
+        print("Done") # They only change the resources, which is already done
 
     elif cmd == "ping":
         print("Pong")

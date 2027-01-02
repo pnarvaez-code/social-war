@@ -794,6 +794,22 @@ class ServerTest(unittest.TestCase):
         again = client.get("/client/ruffle/" + wasm, headers={"Accept-Encoding": "gzip", "If-None-Match": response.headers["ETag"]})
         self.assertEqual(again.status_code, 304)
 
+    def test_application(self):
+        "What an APK needs"
+        client = server.app.test_client()
+        manifest = json.loads(client.get("/manifest.webmanifest").data)
+        for icon in manifest["icons"]:
+            self.assertEqual(client.get(icon["src"]).status_code, 200)
+        self.assertEqual(client.get("/sw.js").mimetype, "text/javascript")
+        links = "/.well-known/assetlinks.json"
+        self.assertEqual(client.get(links).json, [])
+        os.makedirs(bundle.DATA_DIR, exist_ok=True)
+        path = os.path.join(bundle.DATA_DIR, "assetlinks.json")
+        with open(path, "w") as f:
+            json.dump([{"target": {"package_name": "com.example.game"}}], f)
+        self.addCleanup(os.remove, path)
+        self.assertEqual(client.get(links).json[0]["target"]["package_name"], "com.example.game")
+
     def test_game_client(self):
         sys.path.insert(0, "tools")
         import patch_client

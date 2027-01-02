@@ -88,6 +88,16 @@ They can also recover it by email, with a link that lasts one hour and works onc
 
 An administrator, created with `python tools/manage_accounts.py create-admin <name>`, can give cash and resources to the players at `/admin`.
 
+### APK para Android
+
+El juego ya se puede instalar desde el navegador (*Añadir a pantalla de inicio*), y está preparado para hacer un APK que abre tu servidor:
+
+1. El juego tiene que estar en una dirección `https://`.
+2. Escribe esa dirección en <https://www.pwabuilder.com> y elige *Package for stores > Android*. Guarda la clave de firma que te da: sin ella no podrás publicar actualizaciones. No la subas a GitHub.
+3. El paquete trae un archivo `assetlinks.json`. Cópialo en la carpeta `data/` del servidor, para que el APK se abra sin la barra del navegador. Se comprueba en `https://tu-servidor/.well-known/assetlinks.json`.
+
+El APK no lleva el juego dentro, sino que lo abre del servidor. Así los cambios del servidor llegan sin hacer otro APK, y hace falta conexión para jugar.
+
 ### The page of the project
 
 `site/` is published at <https://pnarvaez-code.github.io/social-war> by `.github/workflows/pages.yml`, with every change in `main`. GitHub Pages can not run the game, which needs its server. Its *Play now* button goes to the address in `site/config.js`. To use another one without changing the file, put it in the variable `GAME_URL` of the repository (*Settings > Secrets and variables > Actions > Variables*) and run the workflow again.
@@ -95,7 +105,7 @@ An administrator, created with `python tools/manage_accounts.py create-admin <na
 ## Development
 
 - `python -m unittest discover tests` runs the tests.
-- `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is an unmodified build of Ruffle 0.8.0.
+- `client/` is the page around the game: layout, touch, quality. `client/ruffle/` is Ruffle 0.8.0 with the changes of `tools/ruffle/fewer_objects.patch`, which makes the missions about twice as fast on a slow device: it does not walk the objects where nothing happens, looks for what is under the mouse less often while it is still, and reads each number once when it sorts. `tools/ruffle/build.sh` builds it again.
 - `assets_hd/` has the files that replace those with the same name in `assets/`. They are generated:
   - `tools/make_hd_images.py` doubles the resolution of the pictures, with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
   - `tools/make_hd_sprites.py` does the same with the buildings, the characters and the thumbnails. On a device with little memory, or for a day after the graphics card gives up, the game uses the original buildings and characters.

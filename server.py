@@ -58,7 +58,7 @@ import mail
 import recovery
 from texts import get_language, get_texts
 from version import version_name
-from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, STUB_DIR, TEMPLATES_DIR
+from bundle import ASSETS_DIR, ASSETS_HD_DIR, CLIENT_DIR, DATA_DIR, STUB_DIR, TEMPLATES_DIR
 from constants import Quests
 
 # Do not depend on what the operating system knows
@@ -621,6 +621,18 @@ def client(path):
 @app.route("/manifest.webmanifest")
 def manifest():
     return send_from_directory(CLIENT_DIR, "manifest.webmanifest", max_age=86400)
+
+@app.route("/sw.js")
+def service_worker():
+    return send_from_directory(CLIENT_DIR, "sw.js", max_age=0)
+
+@app.route("/.well-known/assetlinks.json")
+def asset_links():
+    """Tells Android that the APK belongs to this site, so that it opens without the bar of the browser. The file is
+    given by the tool that makes the APK, and goes in data/"""
+    if not os.path.isfile(os.path.join(DATA_DIR, "assetlinks.json")):
+        return jsonify([])
+    return send_from_directory(DATA_DIR, "assetlinks.json", max_age=0)
 
 ## GAME STATIC
 

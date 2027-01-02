@@ -226,6 +226,7 @@ NAMES = {
     "CLICK": 82, "moveItem": 4303, "addEventListener": 30, "ButtonSmallOnlyText": 2379, "lbl": 375, "buttonMode": 217, "GameStatic": 42,
     "PopupSelectRobot": 3875, "PopupManager": 268, "PRIORITY_HIGH": 374,
     "bgBar": 117, "iconMenuAssaults": 571,
+    "visibilidadCambiada": 4851,
     "objAstar": 378, "isWalkable": 904, "EI_MAP_WIDTH": 74, "managerParticles": 327, "getStage": 81, "addText": 1098,
 }
 
@@ -585,7 +586,22 @@ SAY_NOTHING = """
   made:
 """
 
+# Each step of each character sorted all that there is in the map, to know if it has to be drawn in another order. When an
+# army marched in a mission everything stopped for half a second, once and again. The game sorts it anyway when it
+# draws in the new order, every ten frames (Base.cambiarVisibilidad): so it is enough to say that someone has moved.
+SOMEONE_MOVED = """
+    find Base
+    get Main
+    true
+    set visibilidadCambiada
+    return
+"""
+
 def patch_speed(abc):
+    method = Method(abc, 1724, 124) # IsoUnit.checkVisibilityChange
+    method.insert(2, assemble(SOMEONE_MOVED, NAMES))
+    abc = method.save()
+
     method = Method(abc, 97, 224) # Base.getMaxTile
     method.code, method.exceptions = assemble(CONSTRUCT_CHILDREN, NAMES), []
     abc = method.save(2)

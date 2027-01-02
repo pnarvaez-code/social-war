@@ -144,3 +144,37 @@ fly ssh console --app social-war --pty -C "python /app/tools/manage_accounts.py 
 
 - Google y el correo se configuran igual que arriba, con la dirección de Fly.
 - Fly cobra lo que pase de lo incluido en el plan. Conviene mirar *Billing* la primera semana.
+
+# Desplegar en Azure
+
+`deploy/azure.sh` crea la máquina virtual que incluye la cuenta gratuita, con Ubuntu, el juego, HTTPS y una dirección
+`https://social-war-XXXXXX.REGION.cloudapp.azure.com/`. No hace falta dominio.
+
+1. Abre una cuenta: <https://azure.microsoft.com/free/students/> (estudiantes, sin tarjeta) o
+   <https://azure.microsoft.com/free/>.
+2. En <https://portal.azure.com/>, abre **Cloud Shell** (el icono `>_` de arriba), elige **Bash** y *No se requiere cuenta de
+   almacenamiento*.
+3. Pega estas órdenes, una a una:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/pnarvaez-code/social-war/main/deploy/azure.sh
+```
+
+```bash
+bash azure.sh
+```
+
+Elige sola un tamaño gratuito y una región que los tenga, empezando por Brasil. Otra vez `bash azure.sh` no toca el servidor
+que ya existe. Para actualizar el juego, `bash azure.sh update`; para entrar en el servidor, `bash azure.sh enter`. Si Cloud
+Shell perdió el archivo, se descarga de nuevo con la primera orden.
+
+Crear el administrador, ya dentro del servidor:
+
+```bash
+cd ~/social-war && .venv/bin/python tools/manage_accounts.py create-admin Administrador
+```
+
+**Lo que puede costar**: lo gratuito es una máquina de ese tamaño (750 horas al mes, o sea, siempre encendida) y el disco de
+64 GB, durante el plazo que indique Azure. La IP pública fija puede cobrarse aparte, y los datos de salida también a partir de
+100 GB al mes. Mira *Cost Management* y crea un presupuesto con aviso. Para dejar de usarlo todo, se elimina el grupo de
+recursos `social-war`: **borra también las partidas y las cuentas**, así que antes hay que copiar `saves/` y `data/`.
